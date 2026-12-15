@@ -71,6 +71,7 @@
       card: root.querySelector('.pw-card')
     };
 
+    wall.appendChild(els.card);  // 大卡嵌进墙面图层，随墙一起平移
     var st0 = adapter.getState() || {};
     var selected = (st0.index >= 0 && st0.index < songs.length) ? st0.index : 0;
     var playingIdx = st0.index;
@@ -92,6 +93,7 @@
       bw = COLS * unit; bh = ROWS * unit;
       var nx = Math.ceil(innerWidth / bw) + 1, ny = Math.ceil(innerHeight / bh) + 1;
       wall.innerHTML = ''; tiles = []; baseBx = baseBy = null;
+      wall.appendChild(els.card);  // 重建格子后把大卡放回墙面图层
       for (var j = 0; j < ny; j++) for (var i = 0; i < nx; i++)
         for (var pi = 0; pi < PATTERN.length; pi++) {
           var p = PATTERN[pi];
@@ -144,9 +146,15 @@
       if (bx0 !== baseBx || by0 !== baseBy) assignSongs(bx0, by0);
       wall.style.transform = 'translate3d(' + Math.round(-(cam.x - bx0 * bw)) + 'px,' +
         Math.round(-(cam.y - by0 * bh)) + 'px,0)';
-      if (anchor) els.card.style.transform =
-        'translate3d(' + Math.round(anchor.x - cam.x) + 'px,' +
-        Math.round(anchor.y - cam.y) + 'px,0) translate(-50%,-50%)';
+      if (anchor) {
+        var key = anchor.x + ',' + anchor.y + ',' + bx0 + ',' + by0;
+        if (key !== render._ck) {
+          render._ck = key;
+          els.card.style.transform =
+            'translate3d(' + Math.round(anchor.x - bx0 * bw) + 'px,' +
+            Math.round(anchor.y - by0 * bh) + 'px,0) translate(-50%,-50%)';
+        }
+      }
     }
 
     var spring = null;  // {x,y,vx,vy} 临界阻尼弹簧目标
@@ -181,6 +189,14 @@
       var st = adapter.getState() || {};
       var s = songs[selected] || {};
       var isPlayingSong = st.index === selected;
+      if (paintCard._sel !== selected) {
+        paintCard._sel = selected;
+        els.card.style.backgroundImage = s.cover
+          ? 'linear-gradient(165deg,rgba(20,28,48,.82),rgba(14,20,38,.9)),url("' + s.cover + '")'
+          : '';
+        els.card.style.backgroundSize = 'cover';
+        els.card.style.backgroundPosition = 'center';
+      }
       els.title.textContent = s.title || '未命名';
       els.artist.textContent = s.singer
         ? s.singer + (s.song ? '《' + s.song + '》' : '') : (s.song || '');
@@ -259,7 +275,7 @@
       drag.moved = Math.max(drag.moved, Math.hypot(dx, dy));
       var nx = drag.cx - dx, ny = drag.cy - dy, now = performance.now();
       drag.samples.push({t: now, x: e.clientX, y: e.clientY});
-      while (drag.samples.length > 2 && now - drag.samples[0].t > 100) drag.samples.shift();
+      while (drag.samples.length > 2 && now - drag.samples[0].t > 60) drag.samples.shift();
       cam.x = nx; cam.y = ny; drag.t = now;
       if (drag.moved > 7) follow = false;
       render();
@@ -337,13 +353,9 @@
     root.querySelector('.pw-back').addEventListener('click', close);
     root.querySelector('.pw-fab.loc').addEventListener('click', function () {
       var st = adapter.getState() || {};
-      follow = true; spring = null; vel.x = vel.y = 0;
-      if (st.index >= 0) {
-        selected = st.index; playingIdx = st.index;
-        locate(selected); refreshTileStates(); paintCard(); paintQueue();
-      } else if (anchor) {
-        flyTo(anchor.x - innerWidth / 2, anchor.y - innerHeight / 2);
-      }
+      follow = true; spring = null; vel.x = vel.y = 0; drag = null;
+      if (st.index >= 0) { selected = st.index; playingIdx = st.index; }
+      locate(selected); refreshTileStates(); paintCard(); paintQueue();
     });
     root.querySelector('.pw-qclose').addEventListener('click', function () {
       els.queue.classList.remove('show');

@@ -30,10 +30,10 @@
  overflow:hidden;text-overflow:ellipsis}
 /* 中央大卡 */
 .pw-card{position:absolute;left:0;top:0;z-index:9;will-change:transform;will-change:transform;
- width:min(480px,86vw);border-radius:30px;padding:20px 24px 18px;
+ width:min(480px,86vw);border-radius:18px;z-index:5;padding:20px 24px 18px;
  background:linear-gradient(165deg,rgba(52,66,98,.96),rgba(28,38,62,.97) 55%,rgba(18,26,46,.98));
  border:1px solid rgba(160,200,255,.45);
- box-shadow:0 30px 80px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.22)}
+ box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
 .pw-badge{display:inline-flex;align-items:center;gap:7px;background:#79bdf5;color:#0d2440;
  font-size:13px;font-weight:800;border-radius:10px;padding:6px 13px;letter-spacing:.4px}
 .pw-badge.idle{background:rgba(255,255,255,.16);color:#dbe7f7}
@@ -80,8 +80,8 @@
  display:flex;align-items:center;justify-content:center;box-shadow:0 14px 36px rgba(0,0,0,.5);
  transition:transform .15s}
 .pw-fab:active{transform:scale(.92)}
-.pw-fab.loc{width:58px;height:58px;border-radius:50%;font-size:24px}
-.pw-fab.list{width:72px;height:72px;border-radius:20px;background:#79bdf5;color:#0d2440;font-size:27px}
+.pw-fab.loc{width:56px;height:56px;border-radius:50%;font-size:23px}
+.pw-fab.list{width:56px;height:56px;border-radius:50%;background:#79bdf5;color:#0d2440;font-size:23px}
 /* 队列抽屉 */
 .pw-queue{position:absolute;right:0;top:0;bottom:0;z-index:11;width:min(360px,88vw);
  background:rgba(12,18,34,.92);
@@ -109,8 +109,7 @@
  .pw-card{padding:17px 19px 15px;border-radius:26px}
  .pw-play{width:58px;height:58px}
  .pw-round{width:46px;height:46px}
- .pw-fab.list{width:64px;height:64px}
- .pw-fab.loc{width:52px;height:52px}
+ .pw-fab.list,.pw-fab.loc{width:52px;height:52px}
  .pw-hint{display:none}
 }
 @media (prefers-reduced-motion:reduce){
