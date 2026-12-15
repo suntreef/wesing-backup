@@ -77,7 +77,7 @@
     var cam = { x: 0, y: 0 };
     var unit = 120, bw = 720, bh = 480, tiles = [];
     var baseBx = null, baseBy = null;   // 当前格子池对应的世界块坐标
-    var raf = 0, timer = 0, anim = null;
+    var raf = 0, timer = 0, spring = null;
     var lastIndex = st0.index, scrubbing = false;
     var anchor = null;                  // 大卡锚定的世界坐标，固定不动（除非重新选歌/定位）
     var follow = true;                  // 切歌跟随；手动拖过墙暂停，点 ◎ 恢复
@@ -88,7 +88,7 @@
     }
 
     function buildTiles() {
-      unit = Math.max(86, Math.min(168, Math.round(Math.min(innerWidth, innerHeight) / 5.2)));
+      unit = Math.max(104, Math.min(176, Math.round(Math.min(innerWidth, innerHeight) / 4.1)));
       bw = COLS * unit; bh = ROWS * unit;
       var nx = Math.ceil(innerWidth / bw) + 1, ny = Math.ceil(innerHeight / bh) + 1;
       wall.innerHTML = ''; tiles = []; baseBx = baseBy = null;
@@ -142,17 +142,17 @@
     function render() {
       var bx0 = Math.floor(cam.x / bw), by0 = Math.floor(cam.y / bh);
       if (bx0 !== baseBx || by0 !== baseBy) assignSongs(bx0, by0);
-      wall.style.transform = 'translate3d(' + (-(cam.x - bx0 * bw)) + 'px,' +
-        (-(cam.y - by0 * bh)) + 'px,0)';
+      wall.style.transform = 'translate3d(' + Math.round(-(cam.x - bx0 * bw)) + 'px,' +
+        Math.round(-(cam.y - by0 * bh)) + 'px,0)';
       if (anchor) els.card.style.transform =
-        'translate3d(' + (anchor.x - cam.x) + 'px,' + (anchor.y - cam.y) +
-        'px,0) translate(-50%,-50%)';
+        'translate3d(' + Math.round(anchor.x - cam.x) + 'px,' +
+        Math.round(anchor.y - cam.y) + 'px,0) translate(-50%,-50%)';
     }
 
-    function flyTo(x, y, dur) {
+    var spring = null;  // {x,y,vx,vy} 临界阻尼弹簧目标
+    function flyTo(x, y) {
       vel.x = vel.y = 0;
-      anim = { x0: cam.x, y0: cam.y, x1: x, y1: y,
-               t0: performance.now(), dur: dur || 650 };
+      spring = { x: x, y: y, vx: spring ? spring.vx : 0, vy: spring ? spring.vy : 0 };
     }
     /* 离屏幕中心最近的一格该歌曲，返回世界坐标 */
     function nearestTileWorld(idx) {
@@ -172,7 +172,7 @@
       var a = nearestTileWorld(idx);
       if (!a) return;
       anchor = a;
-      flyTo(a.x - innerWidth / 2, a.y - innerHeight / 2, dur);
+      flyTo(a.x - innerWidth / 2, a.y - innerHeight / 2);
       render();
     }
 
@@ -219,13 +219,14 @@
         rows[i].classList.toggle('on', i === playingIdx);
     }
 
-    els.qlist.innerHTML = songs.map(function (s, i) {
+    els.qlist.innerHTML = songs.slice(0, 300).map(function (s, i) {
       return '<div class="pw-qrow" data-i="' + i + '">' +
         (s.cover ? '<img src="' + esc(s.cover) + '" alt="" loading="lazy">' : '<img alt="">') +
         '<div style="min-width:0"><div class="qt">' + esc(s.title) + '</div>' +
         '<div class="qs">' + esc(s.singer || s.song || '') + '</div></div>' +
         '<span class="qn">' + (i + 1) + '</span></div>';
-    }).join('');
+    }).join('') + (songs.length > 300
+      ? '<div class="pw-qrow"><div class="qs">…共 ' + songs.length + ' 首，队列只显示前 300 首，拖动海报墙选后面的歌</div></div>' : '');
     els.qlist.addEventListener('click', function (e) {
       var row = e.target.closest('.pw-qrow'); if (!row) return;
       selected = +row.dataset.i;
@@ -245,8 +246,9 @@
       }
       if (els.queue.classList.contains('show')) els.queue.classList.remove('show');
       drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y,
-               t: performance.now(), moved: 0, id: e.pointerId };
-      vel.x = vel.y = 0; anim = null;
+               t: performance.now(), moved: 0, id: e.pointerId,
+               samples: [{t: performance.now(), x: e.clientX, y: e.clientY}] };
+      vel.x = vel.y = 0; spring = null;
       try { root.setPointerCapture(e.pointerId); } catch (err) {}
       root.classList.add('pw-dragging');
     });
@@ -255,11 +257,8 @@
       var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       drag.moved = Math.max(drag.moved, Math.hypot(dx, dy));
       var nx = drag.cx - dx, ny = drag.cy - dy, now = performance.now();
-      var dt = Math.max(8, now - drag.t);
-      /* 速度指数平滑 + 限速，避免事件批量到达时算出离谱惯性把墙甩飞/回弹 */
-      var ivx = (nx - cam.x) / dt * 16, ivy = (ny - cam.y) / dt * 16;
-      vel.x = Math.max(-14, Math.min(14, vel.x * .5 + ivx * .5));
-      vel.y = Math.max(-14, Math.min(14, vel.y * .5 + ivy * .5));
+      drag.samples.push({t: now, x: e.clientX, y: e.clientY});
+      while (drag.samples.length > 2 && now - drag.samples[0].t > 100) drag.samples.shift();
       cam.x = nx; cam.y = ny; drag.t = now;
       if (drag.moved > 7) follow = false;
       render();
@@ -268,7 +267,15 @@
       if (!drag || e.pointerId !== drag.id) return;
       root.classList.remove('pw-dragging');
       var wasClick = drag.moved < 7;
-      if (performance.now() - drag.t > 80) vel.x = vel.y = 0;
+      var sm = drag.samples, now2 = performance.now();
+      if (sm.length > 1 && now2 - sm[sm.length - 1].t < 80) {
+        var a = sm[0], b = sm[sm.length - 1], dt2 = Math.max(16, b.t - a.t);
+        vel.x = -(b.x - a.x) / dt2 * 1000;
+        vel.y = -(b.y - a.y) / dt2 * 1000;
+        var sp = Math.hypot(vel.x, vel.y);
+        if (sp > 2600) { vel.x *= 2600 / sp; vel.y *= 2600 / sp; }
+        if (sp < 30) vel.x = vel.y = 0;
+      } else vel.x = vel.y = 0;
       drag = null;
       if (wasClick) {
         vel.x = vel.y = 0;
@@ -298,7 +305,7 @@
     root.addEventListener('pointercancel', endDrag);
     root.addEventListener('wheel', function (e) {
       if (e.target.closest('.pw-queue')) return;
-      e.preventDefault(); anim = null; follow = false; vel.x = vel.y = 0;
+      e.preventDefault(); spring = null; follow = false; vel.x = vel.y = 0;
       cam.x += e.deltaX; cam.y += e.deltaY; render();
     }, { passive: false });
 
@@ -324,7 +331,7 @@
     root.querySelector('.pw-back').addEventListener('click', close);
     root.querySelector('.pw-fab.loc').addEventListener('click', function () {
       var st = adapter.getState() || {};
-      follow = true; anim = null; vel.x = vel.y = 0;
+      follow = true; spring = null; vel.x = vel.y = 0;
       if (st.index >= 0) {
         selected = st.index; playingIdx = st.index;
         locate(selected); refreshTileStates(); paintCard(); paintQueue();
@@ -349,18 +356,34 @@
     function onResize() { buildTiles(); render(); }
     addEventListener('resize', onResize);
 
+    var lastT = performance.now();
     function loop() {
       raf = requestAnimationFrame(loop);
-      if (anim) {
-        var p = Math.min(1, (performance.now() - anim.t0) / anim.dur);
-        var e = 1 - Math.pow(1 - p, 3);
-        cam.x = anim.x0 + (anim.x1 - anim.x0) * e;
-        cam.y = anim.y0 + (anim.y1 - anim.y0) * e;
-        if (p >= 1) anim = null;
+      var now = performance.now();
+      var dt = Math.min(.25, Math.max(0, (now - lastT) / 1000));
+      lastT = now;
+      if (spring) {
+        /* 临界阻尼弹簧解析解 ω=13：约 0.45s 到位，不回弹、不漂移 */
+        var w = 13, k = Math.exp(-w * dt);
+        var ox = cam.x - spring.x, oy = cam.y - spring.y;
+        var bx = spring.vx + w * ox, by = spring.vy + w * oy;
+        cam.x = spring.x + (ox + bx * dt) * k;
+        cam.y = spring.y + (oy + by * dt) * k;
+        spring.vx = (spring.vx - w * bx * dt) * k;
+        spring.vy = (spring.vy - w * by * dt) * k;
+        if (Math.abs(cam.x - spring.x) < .3 && Math.abs(cam.y - spring.y) < .3 &&
+            Math.hypot(spring.vx, spring.vy) < 4) {
+          cam.x = spring.x; cam.y = spring.y; spring = null;
+        }
         render();
-      } else if (!drag && (Math.abs(vel.x) > .2 || Math.abs(vel.y) > .2)) {
-        cam.x += vel.x; cam.y += vel.y;
-        vel.x *= .90; vel.y *= .90;
+      } else if (!drag && (vel.x || vel.y)) {
+        /* 惯性：速度 e^(-4.2t) 衰减，低于 8px/s 停（同 myMusic） */
+        var sp = Math.hypot(vel.x, vel.y);
+        if (sp < 8) { vel.x = vel.y = 0; return; }
+        var hh = Math.min(dt, Math.log(sp / 8) / 4.2);
+        var kk = Math.exp(-4.2 * hh), travel = (1 - kk) / 4.2;
+        cam.x += vel.x * travel; cam.y += vel.y * travel;
+        vel.x *= kk; vel.y *= kk;
         render();
       }
     }
