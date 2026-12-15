@@ -7,6 +7,13 @@
 > 提交 → 打 tag `vX.Y.Z` 推送 → GitHub Actions 自动构建 exe 并推送 Docker 镜像
 > （`ghcr.io/suntreef/wesing-backup:X.Y.Z` 与 `:latest`，**只有打 tag 才会更新镜像**）。
 
+## [1.14.4] - 2026-12-15
+
+### 修复
+- **海报墙大卡拖动重影**：去掉大卡/墙面的 will-change 独立合成层
+  和大卡封面背景图（安卓浏览器光栅化跟不上产生拖尾），大卡改
+  纯色背景 + contain:paint。
+
 ## [1.14.3] - 2026-12-15
 
 ### 修复

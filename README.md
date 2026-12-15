@@ -195,7 +195,7 @@ docker compose build && docker compose up -d
 
 ```bash
 docker pull ghcr.io/suntreef/wesing-backup:latest && docker compose up -d --force-recreate
-# 或锁定版本：ghcr.io/suntreef/wesing-backup:1.14.3
+# 或锁定版本：ghcr.io/suntreef/wesing-backup:1.14.4
 ```
 
 镜像内置 ffmpeg（自动嵌标签/MP3 副本）。旧备份目录放进挂载卷后重跑一次备份即可自动升级（补歌词/标签，无需重新下载音频）。镜像仅用于个人备份，请勿公开暴露到公网。

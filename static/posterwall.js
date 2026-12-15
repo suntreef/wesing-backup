@@ -189,14 +189,6 @@
       var st = adapter.getState() || {};
       var s = songs[selected] || {};
       var isPlayingSong = st.index === selected;
-      if (paintCard._sel !== selected) {
-        paintCard._sel = selected;
-        els.card.style.backgroundImage = s.cover
-          ? 'linear-gradient(165deg,rgba(20,28,48,.82),rgba(14,20,38,.9)),url("' + s.cover + '")'
-          : '';
-        els.card.style.backgroundSize = 'cover';
-        els.card.style.backgroundPosition = 'center';
-      }
       els.title.textContent = s.title || '未命名';
       els.artist.textContent = s.singer
         ? s.singer + (s.song ? '《' + s.song + '》' : '') : (s.song || '');
