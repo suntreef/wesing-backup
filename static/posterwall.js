@@ -37,7 +37,7 @@
     var root = document.createElement('div');
     root.className = 'pw-overlay';
     root.innerHTML =
-      '<div class="pw-wall"></div><div class="pw-shade"></div>' +
+      '<canvas class="pw-wall"></canvas><div class="pw-shade"></div>' +
       '<div class="pw-top"><button class="pw-back" title="返回">←</button>' +
       '<div><div class="pw-tt">播放队列</div><div class="pw-ts"></div></div></div>' +
       '<div class="pw-card">' +
@@ -71,13 +71,13 @@
       card: root.querySelector('.pw-card')
     };
 
-    wall.appendChild(els.card);  // 大卡嵌进墙面图层，随墙一起平移
     var st0 = adapter.getState() || {};
     var selected = (st0.index >= 0 && st0.index < songs.length) ? st0.index : 0;
     var playingIdx = st0.index;
     var cam = { x: 0, y: 0 };
-    var unit = 120, bw = 720, bh = 480, tiles = [];
-    var baseBx = null, baseBy = null;   // 当前格子池对应的世界块坐标
+    var unit = 120, bw = 720, bh = 480;
+    var ctx = wall.getContext('2d');
+    var imgCache = {};  // songIdx -> Image
     var raf = 0, timer = 0, spring = null;
     var lastIndex = st0.index, scrubbing = false;
     var anchor = null;                  // 大卡锚定的世界坐标，固定不动（除非重新选歌/定位）
@@ -91,70 +91,61 @@
     function buildTiles() {
       unit = Math.max(104, Math.min(176, Math.round(Math.min(innerWidth, innerHeight) / 4.1)));
       bw = COLS * unit; bh = ROWS * unit;
-      var nx = Math.ceil(innerWidth / bw) + 1, ny = Math.ceil(innerHeight / bh) + 1;
-      wall.innerHTML = ''; tiles = []; baseBx = baseBy = null;
-      wall.appendChild(els.card);  // 重建格子后把大卡放回墙面图层
-      for (var j = 0; j < ny; j++) for (var i = 0; i < nx; i++)
+      var dpr = Math.min(2, window.devicePixelRatio || 1);
+      wall.width = Math.round(innerWidth * dpr);
+      wall.height = Math.round(innerHeight * dpr);
+      wall.style.width = innerWidth + 'px';
+      wall.style.height = innerHeight + 'px';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    function refreshTileStates() { render(); }
+    function coverImg(si) {
+      var im = imgCache[si];
+      if (im) return im;
+      var cover = songs[si].cover || '';
+      if (!cover) return null;
+      im = new Image();
+      im.onload = function () { render(); };
+      im.src = cover;
+      imgCache[si] = im;
+      return im;
+    }
+    /* Canvas 绘制整面墙：拖动每帧直接画，无 DOM 图层重影 */
+    function render() {
+      var vw = innerWidth, vh = innerHeight;
+      ctx.fillStyle = '#070b16';
+      ctx.fillRect(0, 0, vw, vh);
+      var bx0 = Math.floor(cam.x / bw), by0 = Math.floor(cam.y / bh);
+      var bx1 = Math.floor((cam.x + vw) / bw), by1 = Math.floor((cam.y + vh) / bh);
+      for (var by = by0; by <= by1; by++) for (var bx = bx0; bx <= bx1; bx++)
         for (var pi = 0; pi < PATTERN.length; pi++) {
           var p = PATTERN[pi];
-          var d = document.createElement('div');
-          d.className = 'pw-tile';
-          d.innerHTML = '<img alt="" draggable="false" decoding="async">';
-          /* 平面坐标一次定死，拖动时只平移整个 wall 图层 */
-          d.style.transform = 'translate3d(' + (i * bw + p[0] * unit) + 'px,' +
-            (j * bh + p[1] * unit) + 'px,0)';
-          d.style.width = (p[2] * unit - GAP) + 'px';
-          d.style.height = (p[3] * unit - GAP) + 'px';
-          wall.appendChild(d);
-          tiles.push({ el: d, img: d.firstChild, i: i, j: j, pi: pi, song: -1,
-            pcx: i * bw + (p[0] + p[2] / 2) * unit,
-            pcy: j * bh + (p[1] + p[3] / 2) * unit });
+          var x = bx * bw + p[0] * unit - cam.x, y = by * bh + p[1] * unit - cam.y;
+          var w = p[2] * unit - GAP, h = p[3] * unit - GAP;
+          if (x + w < 0 || y + h < 0 || x > vw || y > vh) continue;
+          var si = songAt(bx, by, pi);
+          ctx.fillStyle = '#141a2a';
+          ctx.fillRect(x, y, w, h);
+          var im = coverImg(si);
+          if (im && im.complete && im.naturalWidth) {
+            var sc = Math.max(w / im.naturalWidth, h / im.naturalHeight);
+            var sw = w / sc, sh = h / sc;
+            ctx.globalAlpha = si === selected ? 1 : .82;
+            ctx.drawImage(im, (im.naturalWidth - sw) / 2, (im.naturalHeight - sh) / 2,
+                          sw, sh, x, y, w, h);
+            ctx.globalAlpha = 1;
+          }
+          if (si === selected) {
+            ctx.strokeStyle = '#7cc4ff'; ctx.lineWidth = 2.5;
+            ctx.strokeRect(x + 1.25, y + 1.25, w - 2.5, h - 2.5);
+          } else if (si === playingIdx) {
+            ctx.strokeStyle = 'rgba(255,215,106,.9)'; ctx.lineWidth = 2;
+            ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+          }
         }
-    }
-
-    function refreshTileStates() {
-      for (var k = 0; k < tiles.length; k++) {
-        var t = tiles[k];
-        t.el.classList.toggle('sel', t.song === selected);
-        t.el.classList.toggle('playing', t.song === playingIdx);
-      }
-    }
-
-    /* 跨块时才给格子换歌（拖动中绝大多数帧不走这里） */
-    function assignSongs(bx0, by0) {
-      baseBx = bx0; baseBy = by0;
-      for (var k = 0; k < tiles.length; k++) {
-        var t = tiles[k];
-        var si = songAt(bx0 + t.i, by0 + t.j, t.pi);
-        if (si === t.song) continue;
-        t.song = si;
-        var cover = songs[si].cover || '';
-        if (cover) { t.img.src = cover; t.img.style.display = ''; }
-        else { t.img.removeAttribute('src'); t.img.style.display = 'none'; }
-        if (!cover && !t.el.querySelector('.pw-noimg')) {
-          var n = document.createElement('div');
-          n.className = 'pw-noimg'; n.textContent = '♪';
-          t.el.appendChild(n);
-        }
-      }
-      refreshTileStates();
-    }
-
-    /* 每帧只动 wall + card 两个 transform */
-    function render() {
-      var bx0 = Math.floor(cam.x / bw), by0 = Math.floor(cam.y / bh);
-      if (bx0 !== baseBx || by0 !== baseBy) assignSongs(bx0, by0);
-      wall.style.transform = 'translate3d(' + Math.round(-(cam.x - bx0 * bw)) + 'px,' +
-        Math.round(-(cam.y - by0 * bh)) + 'px,0)';
-      if (anchor) {
-        var key = anchor.x + ',' + anchor.y + ',' + bx0 + ',' + by0;
-        if (key !== render._ck) {
-          render._ck = key;
-          els.card.style.transform =
-            'translate3d(' + Math.round(anchor.x - bx0 * bw) + 'px,' +
-            Math.round(anchor.y - by0 * bh) + 'px,0) translate(-50%,-50%)';
-        }
-      }
+      if (anchor) els.card.style.transform =
+        'translate3d(' + Math.round(anchor.x - cam.x) + 'px,' +
+        Math.round(anchor.y - cam.y) + 'px,0) translate(-50%,-50%)';
     }
 
     var spring = null;  // {x,y,vx,vy} 临界阻尼弹簧目标
@@ -165,16 +156,18 @@
     }
     /* 离屏幕中心最近的一格该歌曲，返回世界坐标 */
     function nearestTileWorld(idx) {
-      render();
-      var offX = cam.x - baseBx * bw, offY = cam.y - baseBy * bh;
       var best = null, bd = 1e18;
-      for (var k = 0; k < tiles.length; k++) {
-        var t = tiles[k];
-        if (t.song !== idx) continue;
-        var sx = t.pcx - offX, sy = t.pcy - offY;
-        var d = Math.pow(sx - innerWidth / 2, 2) + Math.pow(sy - innerHeight / 2, 2);
-        if (d < bd) { bd = d; best = { x: cam.x + sx, y: cam.y + sy }; }
-      }
+      var bx0 = Math.floor(cam.x / bw) - 1, by0 = Math.floor(cam.y / bh) - 1;
+      for (var by = by0; by <= by0 + 3; by++) for (var bx = bx0; bx <= bx0 + 3; bx++)
+        for (var pi = 0; pi < PATTERN.length; pi++) {
+          if (songAt(bx, by, pi) !== idx) continue;
+          var p = PATTERN[pi];
+          var wx = bx * bw + (p[0] + p[2] / 2) * unit;
+          var wy = by * bh + (p[1] + p[3] / 2) * unit;
+          var d = Math.pow(wx - cam.x - innerWidth / 2, 2) +
+                  Math.pow(wy - cam.y - innerHeight / 2, 2);
+          if (d < bd) { bd = d; best = { x: wx, y: wy }; }
+        }
       return best;
     }
     function locate(idx, dur) {
@@ -288,25 +281,24 @@
       drag = null;
       if (wasClick) {
         vel.x = vel.y = 0;
-        var el = document.elementFromPoint ? document.elementFromPoint(e.clientX, e.clientY) : null;
-        var tile = el && el.closest ? el.closest('.pw-tile') : null;
-        if (tile) {
-          var t = null;
-          for (var k = 0; k < tiles.length; k++) if (tiles[k].el === tile) { t = tiles[k]; break; }
-          if (t && t.song >= 0) {
-            if (t.song === selected) {
-              var st = adapter.getState() || {};
-              if (st.index === selected) adapter.toggle();
-              else { follow = true; adapter.play(selected); }
-            } else {
-              selected = t.song;
-              /* 大卡就地锚在这一格的世界坐标，之后固定随墙移动 */
-              anchor = { x: cam.x + (t.pcx - (cam.x - baseBx * bw)),
-                         y: cam.y + (t.pcy - (cam.y - baseBy * bh)) };
-              refreshTileStates();
-            }
-            paintCard(); render();
+        var wx = cam.x + e.clientX, wy = cam.y + e.clientY;
+        var bx = Math.floor(wx / bw), by = Math.floor(wy / bh);
+        var lx = (wx - bx * bw) / unit, ly = (wy - by * bh) / unit;
+        for (var pi = 0; pi < PATTERN.length; pi++) {
+          var p = PATTERN[pi];
+          if (lx < p[0] || lx >= p[0] + p[2] || ly < p[1] || ly >= p[1] + p[3]) continue;
+          var si = songAt(bx, by, pi);
+          if (si === selected) {
+            var st = adapter.getState() || {};
+            if (st.index === selected) adapter.toggle();
+            else { follow = true; adapter.play(selected); }
+          } else {
+            selected = si;
+            anchor = { x: bx * bw + (p[0] + p[2] / 2) * unit,
+                       y: by * bh + (p[1] + p[3] / 2) * unit };
           }
+          paintCard(); render();
+          break;
         }
       }
     }
