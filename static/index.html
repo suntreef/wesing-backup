@@ -241,6 +241,80 @@ footer a{color:var(--text2)}
   .cardhead h2{white-space:nowrap}
   .cardhead .cico{flex:none}
 }
+
+/* ============ 2026-12 重设计：双栏工作台 + 数据概览 + 手机底栏 ============ */
+:root{--accent:#5b6cff;--accent-h:#4858e8;--accent-soft:rgba(91,108,255,.1);
+  --gold:#e8b64c;--radius:18px}
+html[data-theme="dark"]{--accent:#7d8cff;--accent-h:#93a2ff;--accent-soft:rgba(125,140,255,.14)}
+body{background:
+  radial-gradient(900px 480px at 85% -10%, var(--accent-soft), transparent 60%),
+  radial-gradient(700px 420px at -10% 0%, rgba(232,182,76,.07), transparent 55%),
+  var(--bg)}
+header{height:56px;padding:0 22px}
+.mark{width:34px;height:34px;border-radius:11px;
+  background:linear-gradient(140deg,var(--accent),#9a6bff);color:#fff;
+  box-shadow:0 6px 16px rgba(91,108,255,.35)}
+.bword{font-size:14.5px}
+.tbtn{border-radius:11px;padding:7px 14px}
+.tbtn.accent{background:linear-gradient(140deg,var(--accent),#9a6bff);border:none;
+  box-shadow:0 6px 16px rgba(91,108,255,.3)}
+main{max-width:1140px;padding:28px 22px 22px}
+.pagehead{margin-bottom:18px}
+.pagehead h1{font-size:24px;font-weight:800;letter-spacing:-.02em}
+.pagehead .sub{font-size:12.5px}
+/* 数据概览条 */
+.hero{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+.hero .stat{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+  padding:16px 18px;box-shadow:var(--shadow)}
+.hero .stat .n{font-size:26px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.hero .stat .l{font-size:11.5px;color:var(--text3);margin-top:3px}
+.hero .stat.hot{background:linear-gradient(140deg,var(--accent),#9a6bff);border:none;color:#fff;
+  box-shadow:0 12px 28px rgba(91,108,255,.32)}
+.hero .stat.hot .l{color:rgba(255,255,255,.78)}
+/* 双栏：左操作区 / 右信息区 */
+.cols{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
+.col-main,.col-side{display:flex;flex-direction:column;min-width:0}
+.card{border-radius:var(--radius);padding:20px;margin-bottom:16px;box-shadow:var(--shadow)}
+.cardhead{margin-bottom:16px}
+.cardhead .cico{width:30px;height:30px;border-radius:10px}
+.cardhead h2{font-size:15px;font-weight:800}
+.btn{border-radius:12px}
+#startBtn{padding:14px;font-size:15px;font-weight:700;
+  background:linear-gradient(140deg,var(--accent),#9a6bff);
+  box-shadow:0 10px 24px rgba(91,108,255,.3)}
+input[type=text],input[type=number],input[type=date],textarea,select{border-radius:12px;padding:11px 14px}
+details{border-radius:13px}
+.librow{border-radius:13px;padding:11px 13px}
+.log{border-radius:13px}
+footer{padding-bottom:40px}
+/* 手机底部导航 */
+.tabbar{display:none}
+@media (max-width:920px){
+  .cols{grid-template-columns:1fr}
+  .hero{grid-template-columns:repeat(2,1fr)}
+}
+@media (max-width:640px){
+  main{padding:18px 13px 86px}
+  .pagehead h1{font-size:20px}
+  .hero{gap:9px}
+  .hero .stat{padding:13px 15px;border-radius:15px}
+  .hero .stat .n{font-size:21px}
+  .card{padding:16px 14px;border-radius:16px}
+  header .tbtn{display:none}  /* 手机上入口收进底栏 */
+  .tabbar{display:flex;position:fixed;left:12px;right:12px;z-index:40;
+    bottom:calc(10px + env(safe-area-inset-bottom));
+    background:color-mix(in srgb, var(--surface) 88%, transparent);
+    backdrop-filter:saturate(160%) blur(18px);-webkit-backdrop-filter:saturate(160%) blur(18px);
+    border:1px solid var(--line);border-radius:20px;padding:7px;
+    box-shadow:0 16px 40px rgba(0,0,0,.18)}
+  .tabbar button{flex:1;border:none;background:transparent;color:var(--text2);
+    font-family:inherit;font-size:11px;font-weight:600;border-radius:14px;
+    padding:8px 2px 7px;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer}
+  .tabbar button .tic{font-size:19px;line-height:1}
+  .tabbar button:active{background:var(--accent-soft);color:var(--accent)}
+  .tabbar button.accent{color:var(--accent)}
+  footer{padding-bottom:96px}
+}
 </style>
 </head>
 <body>
@@ -259,6 +333,12 @@ footer a{color:var(--text2)}
 
 <main>
   <div class="pagehead"><h1>备份工作台</h1><span class="sub">增量备份 · 自动续传 · 已备份作品自动跳过</span></div>
+  <div class="hero" id="heroStats">
+    <div class="stat hot"><div class="n" id="hsSongs">—</div><div class="l">🎵 已备份歌曲</div></div>
+    <div class="stat"><div class="n" id="hsDirs">—</div><div class="l">📁 备份库</div></div>
+    <div class="stat"><div class="n" id="hsVisitors">—</div><div class="l">👥 盲盒朋友</div></div>
+    <div class="stat"><div class="n" id="hsPlays">—</div><div class="l">▶ 累计播放</div></div>
+  </div>
 
   <!-- 我的备份库 -->
   <section class="card hidden" id="libCard">
@@ -389,6 +469,12 @@ footer a{color:var(--text2)}
   </section>
 </main>
 
+<nav class="tabbar">
+  <button onclick="window.scrollTo({top:0,behavior:'smooth'})"><span class="tic">🏠</span>工作台</button>
+  <button onclick="openAdminWall()"><span class="tic">🖼</span>海报墙</button>
+  <button class="accent" onclick="shareModal()"><span class="tic">🎁</span>朋友盲盒</button>
+  <button onclick="lanModal()"><span class="tic">📱</span>手机访问</button>
+</nav>
 <footer>
   仅用于备份<b>本人或经授权账号</b>的作品，请勿抓取他人内容或用于商业用途<br>
   本工具完全本地运行，不收集任何数据 · <a href="https://github.com/suntreef/wesing-backup" target="_blank" id="ghlink">GitHub 开源</a>
@@ -1525,6 +1611,35 @@ async function loadOps(){
   }catch(e){}
 }
 loadOps(); setInterval(loadOps, 6000);
+</script>
+
+<script>
+/* 重设计：双栏布局（左：新建备份+进度 / 右：备份库+追更+运行服务）+ 数据概览 */
+(function(){
+  const main = document.querySelector('main');
+  const cols = document.createElement('div'); cols.className = 'cols';
+  const colMain = document.createElement('div'); colMain.className = 'col-main';
+  const colSide = document.createElement('div'); colSide.className = 'col-side';
+  ['formCard','progCard'].forEach(id => { const el = document.getElementById(id); if (el) colMain.appendChild(el); });
+  ['libCard','autoCard','opsCard'].forEach(id => { const el = document.getElementById(id); if (el) colSide.appendChild(el); });
+  cols.appendChild(colMain); cols.appendChild(colSide);
+  main.appendChild(cols);
+  async function hero(){
+    try{
+      const [d, st] = await Promise.all([
+        fetch('/api/dirs').then(r => r.json()).catch(() => ({})),
+        fetch('/api/stats').then(r => r.json()).catch(() => ({}))]);
+      const dirs = (d.dirs || []).filter(x => x.valid);
+      const songs = dirs.reduce((n, x) => n + (x.songs || 0), 0);
+      const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+      set('hsSongs', songs.toLocaleString());
+      set('hsDirs', dirs.length);
+      set('hsVisitors', st.visitors || 0);
+      set('hsPlays', (st.plays_total || 0).toLocaleString());
+    }catch(e){}
+  }
+  hero(); setInterval(hero, 30000);
+})();
 </script>
 <audio id="wallAu" preload="none"></audio>
 <script src="/static/posterwall.js"></script>
