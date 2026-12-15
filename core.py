@@ -2295,6 +2295,7 @@ GUEST_TEMPLATE = r"""<!DOCTYPE html>
 <meta name="apple-mobile-web-app-title" content="盲盒歌单">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
+<link rel="stylesheet" href="/static/posterwall.css">
 <meta property="og:title" content="__FEST_TITLE____NICK__ 的盲盒歌单">
 <meta property="og:description" content="每天解锁一首歌的盲盒歌单 🎁 · 共 __TOTAL__ 首作品 · 点开开盒听歌">
 <meta property="og:image" content="__OGIMAGE__">
@@ -2420,6 +2421,12 @@ body.light .gift-stack .st-label{color:#b8860b;text-shadow:none}
 .sec{margin:26px 0 14px;display:flex;align-items:baseline;gap:10px}
 .sec h2{font-size:16px}
 .sec span{color:#8f9aac;font-size:12px}
+.wall-btn{margin-left:auto;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.07);
+ color:#ffd76a;font-family:inherit;font-size:12.5px;font-weight:700;border-radius:999px;
+ padding:7px 15px;cursor:pointer;-webkit-appearance:none;appearance:none;transition:var(--dur-fast)}
+.wall-btn:hover{border-color:#ffd76a}
+.wall-btn:active{transform:scale(.94)}
+body.light .wall-btn{background:#fff;border-color:#d8dce8;color:#b8860b}
 .cabinet{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
 .item{background:#171a26;border-radius:16px;overflow:hidden;cursor:pointer;transition:transform var(--dur-med),border-color var(--dur-med);position:relative;border:1px solid rgba(255,255,255,.07)}
 .item:hover{transform:translateY(-3px);border-color:rgba(255,255,255,.16);box-shadow:0 10px 24px rgba(0,0,0,.4)}
@@ -2754,7 +2761,8 @@ body.light ::-webkit-scrollbar-thumb:hover{background:rgba(0,0,0,.34);background
   <div class="count">下一首盲盒 <b id="cd">--:--:--</b> 后掉落 · 记得回来看看</div>
  </div>
 
- <div class="sec"><h2>🔓 已解锁的歌柜</h2><span>点封面播放 · 全部可反复听</span></div>
+ <div class="sec"><h2>🔓 已解锁的歌柜</h2><span>点封面播放 · 全部可反复听</span>
+  <button class="wall-btn" onclick="openPosterWall()" title="海报墙播放模式：封面铺成墙，可四向拖动">🖼 海报墙</button></div>
  <div class="cabinet" id="cabinet"></div>
 
  <div class="sec"><h2>💬 我的留言</h2><span>仅你和 __NICK__ 可见</span></div>
@@ -2802,10 +2810,12 @@ function toggleTheme(){
  <button onclick="barPrev()">⏮</button>
  <button class="bp" id="barPlay" onclick="barToggle()">▶</button>
  <button onclick="barNext()">⏭</button>
+ <button onclick="openPosterWall()" title="海报墙播放模式">🖼</button>
  <button id="modeBtn" onclick="cycleMode()" title="播放模式：顺序"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h11M4 11h7M4 16h7"/><path d="M17 9.5 20.5 13 17 16.5"/><path d="M20.5 13h-6"/></svg></button>
 </div>
 <audio id="au" preload="none"></audio>
 <script>const SONGS = __DATA__;const HISTORY = __HISTORY__;const FEST = __FEST__;</script>
+<script src="/static/posterwall.js"></script>
 <script>
 const $ = s => document.querySelector(s);
 const au = document.getElementById('au');
@@ -3265,6 +3275,32 @@ au.onended = () => {
   }
   barStep(1, 'auto');
 };
+/* 海报墙播放模式：已解锁（且今日已拆）的歌铺成可四向拖动的封面墙 */
+function openPosterWall(){
+  const list = SONGS.filter(s => !s.locked && !isTodayHidden(s));
+  if (!list.length) { alert('还没有解锁的歌，先拆盲盒吧 🎁'); return; }
+  if (!window.PosterWall) { alert('海报墙加载失败，刷新页面再试'); return; }
+  PosterWall.open({
+    songs: list,
+    getState(){
+      const i = list.indexOf(SONGS[cur]);
+      let lyric = '', nextLyric = '';
+      if (i >= 0 && glrc.length) {
+        lyric = glrc[glrcOn] ? glrc[glrcOn].text : '';
+        nextLyric = glrc[glrcOn + 1] ? glrc[glrcOn + 1].text : '';
+      }
+      return {index: i, playing: !au.paused, currentTime: au.currentTime || 0,
+              duration: au.duration || 0, lyric, nextLyric};
+    },
+    play(i){ const s = list[i]; if (!s) return;
+      if (SONGS[cur] === s && au.paused && au.src) { au.play(); document.getElementById('barPlay').textContent = '⏸'; }
+      else playSong(SONGS.indexOf(s)); },
+    toggle(){ barToggle(); },
+    next(){ barNext(); },
+    prev(){ barPrev(); },
+    seek(f){ if (au.duration) au.currentTime = f * au.duration; }
+  });
+}
 /* 已揭晓状态初始化 */
 if (revealed && todaySongs.length) showRevealed();
 

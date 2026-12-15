@@ -1330,7 +1330,9 @@ class Handler(BaseHTTPRequestHandler):
                      'manifest.json': 'application/manifest+json; charset=utf-8',
                      'guest-manifest.json': 'application/manifest+json; charset=utf-8',
                      'manifest.webmanifest': 'application/manifest+json; charset=utf-8',
-                     'icon-192.png': 'image/png', 'icon-512.png': 'image/png'}
+                     'icon-192.png': 'image/png', 'icon-512.png': 'image/png',
+                     'posterwall.js': 'application/javascript; charset=utf-8',
+                     'posterwall.css': 'text/css; charset=utf-8'}
             nocache = name in ('manifest.json', 'guest-manifest.json', 'manifest.webmanifest',
                                'icon-192.png', 'icon-512.png')
             if name in allow:
@@ -1341,6 +1343,45 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
             return self._send(404, {'error': 'not found'})
+        if self.path == '/api/wall-songs':
+            """管理页海报墙：全部已备份歌曲（不限盲盒解锁状态）。"""
+            entries, profile, sh = share_entries('all')
+            songs = []
+            for e in entries:
+                if not e.get('audio'):
+                    continue
+                i = len(songs)
+                songs.append({'seq': e.get('seq'), 'title': e.get('title') or '未命名',
+                              'song': e.get('song_name') or '',
+                              'singer': e.get('singer_name') or '',
+                              'time': (e.get('time') or '')[:10],
+                              'cover': f'/api/wall-file/{i}/cover' if e.get('cover') else '',
+                              'audio': f'/api/wall-file/{i}/audio',
+                              'lrc': f'/api/wall-file/{i}/lrc' if e.get('lrc') else ''})
+            return self._send(200, {'songs': songs,
+                                    'nick': (profile or {}).get('nickname') or ''})
+        if self.path.startswith('/api/wall-file/'):
+            """海报墙文件：按歌曲序号+类型取，路径只来自 index.json 记录，防穿越。"""
+            parts = self.path.split('/')
+            try:
+                idx, kind = int(parts[3]), parts[4]
+            except (IndexError, ValueError):
+                return self._send(404, {'error': 'not found'})
+            if kind not in ('cover', 'audio', 'lrc'):
+                return self._send(404, {'error': 'not found'})
+            entries = [e for e in share_entries('all')[0] if e.get('audio')]
+            if not (0 <= idx < len(entries)):
+                return self._send(404, {'error': 'not found'})
+            e = entries[idx]
+            rel = e.get(kind) or ''
+            root = e.get('_pool') or ''
+            full = self._resolve_under_root(root, rel) if rel and root else None
+            if not full or not os.path.isfile(full):
+                return self._send(404, {'error': 'not found'})
+            mime = self._PREVIEW_MIME.get(os.path.splitext(full)[1].lower())
+            if not mime:
+                return self._send(404, {'error': 'not found'})
+            return self._send_file_with_range(full, mime)
         if self.path == '/api/authors':
             try:
                 with open(os.path.join(os.getcwd(), 'authors.json'), encoding='utf-8') as f:
@@ -2310,8 +2351,8 @@ def _create_g_session(user):
 # 全部走网络，避免音频/封面被缓存成旧版本。
 _SW_JS = r'''/* 盲盒歌单 Service Worker：外壳离线缓存（可安装的关键 = SW 能离线响应 start_url）
   配方对齐已验证可安装的任务魔盒：install 预缓存外壳 + stale-while-revalidate */
-const CACHE = 'kg-guest-v3';
-const SHELL = ['/', '/guest', '/manifest.webmanifest', '/static/icon-192.png', '/static/icon-512.png'];
+const CACHE = 'kg-guest-v4';
+const SHELL = ['/', '/guest', '/manifest.webmanifest', '/static/icon-192.png', '/static/icon-512.png', '/static/posterwall.js', '/static/posterwall.css'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -2569,7 +2610,8 @@ if (location.search.indexOf('err=1') > -1) document.getElementById('err').textCo
             self.path = '/guest'
         if (self.path == '/guest' or self.path.startswith('/g/') or
                 self.path in ('/static/guest-manifest.json', '/static/icon-192.png',
-                              '/static/icon-512.png')):
+                              '/static/icon-512.png', '/static/posterwall.js',
+                              '/static/posterwall.css')):
             return Handler.do_GET(self)
         return self._send(404, b'not found', 'text/plain; charset=utf-8')
 
