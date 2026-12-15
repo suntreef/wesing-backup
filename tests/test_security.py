@@ -25,13 +25,12 @@ class TestPasswordHash(unittest.TestCase):
     def test_migrate_plaintext(self):
         sh = {'accounts': [{'user': 'alice', 'pass': 'pw1'},
                            {'user': 'bob', 'pass': ''}],
-              'admin_pass': 'adminpw'}
+              'admin_pass_hash': 'leftover'}
         self.assertTrue(app._migrate_passwords(sh))
         self.assertNotIn('pass', sh['accounts'][0])
         self.assertTrue(app.account_password_ok(sh['accounts'][0], 'pw1'))
         self.assertFalse(app.account_has_password(sh['accounts'][1]))
-        self.assertNotIn('admin_pass', sh)
-        self.assertTrue(app._verify_password('adminpw', sh['admin_pass_hash']))
+        self.assertNotIn('admin_pass_hash', sh, '独立管理密码已取消，残留字段应清掉')
         self.assertFalse(app._migrate_passwords(sh), '迁移后不应再报改动')
 
     def test_public_accounts_strips_secrets(self):

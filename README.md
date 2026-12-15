@@ -157,9 +157,8 @@ Run **locally only**; no data collection. Please back up only your own or author
 - 掉落日历记录每一首的日期；底部播放条可连播已解锁的歌，播放时显示当前歌词
 - **独立盲盒端口 8766**（Docker 自动开放）：只有盲盒页、无任何管理功能，可放心分享
 - **访问控制**：盲盒弹窗可设「无需验证 / 仅账号 / 账号+密码」（自定义登录页，
-  兼容旧的 HTTP Basic 链接）；朋友密码哈希存储。管理页（8765）有**独立管理密码**
-  （和朋友账号分开，朋友进不了管理页），Docker/局域网模式下必须设置、不能关闭；
-  仍请勿把管理页直接暴露公网
+  兼容旧的 HTTP Basic 链接）；朋友密码哈希存储。管理页（8765）可选择开启
+  密码保护（用朋友盲盒账号登录）；请勿把管理页直接暴露公网
 - **旧备份目录升级**：盲盒弹窗点「🆙 升级此目录」，原地补齐歌词/标签/新页面（不重新下载）
 
 ## 🐳 Docker 部署（可选，NAS/服务器玩家）
@@ -169,7 +168,7 @@ Run **locally only**; no data collection. Please back up only your own or author
 ```bash
 # 方式一：直接用发布镜像（推荐）
 docker run -d --name wesing-backup -p 8765:8765 -p 8766:8766 \
-  -v "$PWD/backups:/data" -e KG_ADMIN_PASSWORD=改成你的管理密码 \
+  -v "$PWD/backups:/data" \
   --restart unless-stopped \
   ghcr.io/suntreef/wesing-backup:latest
 
@@ -177,11 +176,6 @@ docker run -d --name wesing-backup -p 8765:8765 -p 8766:8766 \
 git clone https://github.com/suntreef/wesing-backup && cd wesing-backup
 docker compose build && docker compose up -d
 ```
-
-**管理密码（Docker 必设）**：用环境变量 `KG_ADMIN_PASSWORD` 直接指定（上面命令/compose 里改）；
-不指定时首次打开管理页会出设置页，设置令牌打印在容器日志里（`docker logs wesing-backup`），
-凭令牌创建管理密码。管理密码与朋友盲盒账号完全分开。
-用域名反代管理页时，再加环境变量 `KG_ALLOWED_HOSTS=你的域名` 放行该域名（防 DNS rebinding 的 Host 白名单）。
 
 **Docker 版专属说明：**
 

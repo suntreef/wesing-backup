@@ -775,13 +775,9 @@ function shareModal(){
           <span class="sw"><input type="checkbox" id="admAuthSw" onchange="saveAdminAuth(this)"><i></i></span>
         </div>
         <div style="font-size:10.5px;color:var(--text2);margin-top:6px;line-height:1.7">
-          管理页有独立密码（和朋友盲盒账号分开，朋友进不了管理页）。<br>
-          Docker 部署 / 开放局域网时必须有管理密码，不能关闭。登录 Cookie 有效期 7 天。<span id="admAuthState"></span>
+          开启后：打开本工具页需要用上面配置的朋友盲盒账号登录（防局域网内他人误触）。<br>
+          朋友的盲盒页不受影响。登录 Cookie 有效期 7 天。<span id="admAuthState"></span>
           <button class="btn ghost small" style="padding:3px 10px;margin-left:6px" onclick="admLogout()">退出管理登录</button></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
-          <input id="admPassNew" type="password" placeholder="新管理密码（至少 6 位）" style="flex:1;min-width:160px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:12px">
-          <button class="btn small" onclick="saveAdminPass()">保存管理密码</button>
-        </div>
       </div>
 
     <!-- ===== 页签：朋友留言 ===== -->
@@ -861,8 +857,7 @@ async function refreshShare(){
   const asw = document.getElementById('admAuthSw');
   if (asw) asw.checked = !!s.adminAuth;
   const ast = document.getElementById('admAuthState');
-  if (ast) ast.textContent = s.adminPassSet ? '（管理密码已设置）' : '（还没设置管理密码）';
-  if (asw) asw.disabled = !!s.docker;
+  if (ast) ast.textContent = s.adminAuth ? '（当前：已开启）' : '（当前：未开启）';
   renderAccounts(s.accounts || []);
   const qr = document.getElementById('shQr'), url = s.guestUrl;
   window.__guestUrl = url || '';
@@ -1106,19 +1101,9 @@ async function visitorDetail(vid){
   m.onclick = e => { if(e.target === m) m.remove(); };
   document.body.appendChild(m);
 }
-async function saveAdminPass(){
-  const v = document.getElementById('admPassNew').value;
-  if (!v || v.length < 6) { toast('管理密码至少 6 位'); return; }
-  try{
-    const r = await (await fetch('/api/share', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({admin_pass: v})})).json();
-    if (r.ok) { toast('管理密码已保存，重新登录一次'); setTimeout(() => location.reload(), 900); }
-    else toast(r.error || '保存失败');
-  }catch(e){ toast('保存失败'); }
-}
 async function saveAdminAuth(sw){
   const on = !!sw.checked;
-  if (on && !confirm('开启后，打开管理页需要输入管理密码。确定开启？')) { sw.checked = false; return; }
+  if (on && !confirm('开启后，打开管理页需要登录（用朋友盲盒的账号）。确定开启？')) { sw.checked = false; return; }
   try{
     const r = await (await fetch('/api/share', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({admin_auth: on})})).json();
@@ -1126,7 +1111,7 @@ async function saveAdminAuth(sw){
       toast(on ? '已开启管理页密码保护' : '已关闭管理页密码保护');
       if (on) setTimeout(() => location.reload(), 900);
       else { const ast = document.getElementById('admAuthState'); if (ast) ast.textContent = '（当前：未开启）'; }
-    } else { toast(r.error || '保存失败'); sw.checked = !on; if (r.need_admin_pass) document.getElementById('admPassNew')?.focus(); }
+    } else { toast(r.error || '保存失败'); sw.checked = !on; }
   }catch(e){ toast('保存失败'); sw.checked = !on; }
 }
 function admLogout(){

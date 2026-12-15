@@ -5,13 +5,10 @@ services:
     # image: ghcr.io/suntreef/wesing-backup:latest
     container_name: wesing-backup
     ports:
-      - "8765:8765"    # 工具页（管理，必须有管理密码，见下）
+      - "8765:8765"    # 工具页（管理）
       - "8766:8766"    # 盲盒页（分享给朋友）
     volumes:
       - "./backups:/data"
     environment:
       - TZ=Asia/Shanghai   # 容器默认 UTC，不设时区掉落日期/消息时间会差 8 小时
-      # 管理密码（二选一）：在这里直接指定，或首次打开管理页时
-      # 用容器日志里打印的一次性设置令牌创建。不要把管理页无密码暴露。
-      # - KG_ADMIN_PASSWORD=改成你的管理密码
     restart: unless-stopped

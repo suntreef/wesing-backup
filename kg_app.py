@@ -107,16 +107,30 @@ def account_password_ok(acc, pwd):
 
 
 def _migrate_passwords(sh):
-    """把 shares 里的明文密码（朋友账号 + 管理密码）就地换成哈希。返回是否改动。"""
+    """把 shares 里朋友账号的明文密码就地换成哈希。返回是否改动。"""
     changed = False
     for acc in (sh.get('accounts') or []):
         if isinstance(acc, dict) and acc.get('pass'):
             acc['pass_hash'] = _hash_password(acc.pop('pass'))
             changed = True
-    if sh.get('admin_pass'):
-        sh['admin_pass_hash'] = _hash_password(sh.pop('admin_pass'))
-        changed = True
+    # 独立管理密码已取消（自用+朋友场景没必要），清掉残留字段
+    for k in ('admin_pass', 'admin_pass_hash'):
+        if k in sh:
+            sh.pop(k)
+            changed = True
     return changed
+
+
+def _friend_login_ok(sh, user, pwd):
+    """朋友盲盒账号校验：仅账号模式只认用户名；账号+密码模式下
+    没设密码的账号免密，设了密码必须对上。"""
+    mode = (sh.get('auth') or {}).get('mode') or 'none'
+    for acc in (sh.get('accounts') or []):
+        if acc.get('disabled') or acc.get('user') != user:
+            continue
+        return mode == 'user' or not account_has_password(acc) \
+            or account_password_ok(acc, pwd)
+    return False
 
 
 def public_accounts(accounts):
@@ -173,36 +187,6 @@ def login_failed(ip):
 
 def login_succeeded(ip):
     _login_fails.pop(ip, None)
-
-
-# 管理密码首次设置的一次性令牌：Docker/局域网模式下没设管理密码时生成，
-# 只打印到服务日志（容器日志/本机控制台），凭它在设置页创建管理密码。
-# 这样既不用默认无密码暴露管理页，也不会被局域网里的人抢先设置。
-_setup_token = ''
-
-
-def admin_setup_token():
-    global _setup_token
-    if not _setup_token:
-        import secrets as _sec
-        _setup_token = _sec.token_hex(8)
-        print('🔐 管理页尚未设置密码：打开管理页后输入设置令牌创建。'
-              f'本次启动的设置令牌：{_setup_token}'
-              '（也可在 compose 里设环境变量 KG_ADMIN_PASSWORD 直接指定管理密码）',
-              flush=True)
-    return _setup_token
-
-
-def admin_required(sh):
-    """管理页是否必须登录：手动开启 / Docker 部署 / 已开放局域网，任一即必须。
-
-    Docker 里管理端口绑 0.0.0.0，默认无密码等于把管理页裸奔在局域网；
-    桌面版仅本机监听时不强制（本机用户本来就能碰到数据文件）。"""
-    return bool(sh.get('admin_auth') or docker_mode() or _STATE.get('lan'))
-
-
-def admin_setup_needed(sh):
-    return admin_required(sh) and not sh.get('admin_pass_hash')
 
 
 def share_entries(scope='pool'):
@@ -991,16 +975,16 @@ class Handler(BaseHTTPRequestHandler):
     # 管理页密码：guest 盲盒公共资源放行，其余都要 kg_adm 会话/Basic
     def _is_public(self, path):
         if path in ('/guest', '/sw.js', '/manifest.webmanifest',
-                    '/api/admin-login', '/api/admin-logout', '/api/admin-setup',
+                    '/api/admin-login', '/api/admin-logout',
                     '/favicon.ico'):
             return True
         return path.startswith('/g/') or path.startswith('/api/g-') or path.startswith('/static/')
 
     def _admin_ok(self):
-        """管理页鉴权：独立管理密码（不再借用朋友盲盒账号——朋友知道自己
-        的密码，借用等于朋友也能进管理页）。Basic 兼容：用户名 admin。"""
+        """管理页鉴权（可选开关）：开启时用朋友盲盒账号登录。
+        本工具是自用+朋友场景，不设独立管理密码，图个简单。"""
         sh = load_shares()
-        if not admin_required(sh):
+        if not sh.get('admin_auth'):
             return True
         for part in (self.headers.get('Cookie') or '').split(';'):
             k, _, v = part.strip().partition('=')
@@ -1010,10 +994,10 @@ class Handler(BaseHTTPRequestHandler):
                 _adm_sessions.pop(v, None)
         import base64
         auth = self.headers.get('Authorization') or ''
-        if auth.startswith('Basic ') and sh.get('admin_pass_hash'):
+        if auth.startswith('Basic '):
             try:
                 user, _, pwd = base64.b64decode(auth[6:]).decode('utf-8').partition(':')
-                if user == 'admin' and _verify_password(pwd, sh['admin_pass_hash']):
+                if _friend_login_ok(sh, user, pwd):
                     return True
             except Exception:
                 pass
@@ -1331,10 +1315,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._is_public(self.path) and not self._admin_ok():
             if self.path.startswith('/api/'):
                 return self._send(401, {'error': '管理页需要登录', 'login': True})
-            page = _ADMIN_SETUP_HTML if admin_setup_needed(load_shares()) else _ADMIN_LOGIN_HTML
-            if page is _ADMIN_SETUP_HTML and (docker_mode() or _STATE.get('lan')):
-                admin_setup_token()  # 确保令牌已打印到日志
-            return self._send(200, page.replace('__ERR__', '').encode(),
+            return self._send(200, _ADMIN_LOGIN_HTML.replace('__ERR__', '').encode(),
                               'text/html; charset=utf-8')
         if self.path in ('/', '/index.html'):
             fp = os.path.join(static_dir(), 'index.html')
@@ -1580,7 +1561,7 @@ class Handler(BaseHTTPRequestHandler):
                 'poolDirs': (_sh.get('pool_dirs') or []),
                 'allDirs': _all,
                 'nick': (_sh.get('nick') or ''),
-                'adminAuth': admin_required(_sh), 'adminPassSet': bool(_sh.get('admin_pass_hash')),
+                'adminAuth': bool(_sh.get('admin_auth')),
                 'docker': docker_mode(),
                 'guestUrl': gurl, 'guestBase': custom, 'unlocked': len(unlocked), 'total': len(entries),
                 'pool': sum(1 for e in entries if e.get('audio')),
@@ -1660,56 +1641,25 @@ class Handler(BaseHTTPRequestHandler):
         if not self._csrf_ok() or not self._admin_host_ok():
             return self._send(403, {'error': '跨站请求已被拦截'})
         ip = self.client_address[0] if self.client_address else ''
-        if self.path in ('/api/admin-login', '/api/admin-setup'):
+        if self.path == '/api/admin-login':
             try:
                 raw = self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode('utf-8')
                 from urllib.parse import parse_qs
                 qs = parse_qs(raw)
+                user = (qs.get('user') or [''])[0].strip()
                 pwd = (qs.get('pass') or [''])[0]
-                token_in = (qs.get('token') or [''])[0].strip()
             except Exception:
                 return self._send(400, {'error': '请求格式错误'})
-            sh = load_shares()
             if login_rate_limited(ip):
                 return self._send(429, _ADMIN_LOGIN_HTML.replace(
                     '__ERR__', '失败次数过多，请 5 分钟后再试').encode(),
                     'text/html; charset=utf-8')
-            if self.path == '/api/admin-setup':
-                # 首次设置管理密码：凭服务日志里的一次性令牌；
-                # 桌面版仅本机监听时，本机访问免令牌（人就在电脑前）
-                if not admin_setup_needed(sh):
-                    return self._send(400, {'error': '管理密码已设置，无需重复设置'})
-                local_only = (not docker_mode() and not _STATE.get('lan')
-                              and ip in ('127.0.0.1', '::1'))
-                import hmac as _hmac
-                if not local_only and not _hmac.compare_digest(token_in, admin_setup_token()):
-                    login_failed(ip)
-                    return self._send(200, _ADMIN_SETUP_HTML.replace(
-                        '__ERR__', '设置令牌不对（在服务日志/容器日志里看）').encode(),
-                        'text/html; charset=utf-8')
-                if len(pwd) < 6:
-                    return self._send(200, _ADMIN_SETUP_HTML.replace(
-                        '__ERR__', '管理密码至少 6 位').encode(),
-                        'text/html; charset=utf-8')
-                sh['admin_pass_hash'] = _hash_password(pwd)
-                sh['admin_auth'] = True
-                save_shares(sh)
-                login_succeeded(ip)
-                token = _create_adm_session('admin')
-                self.send_response(303)
-                self.send_header('Location', '/')
-                self.send_header('Set-Cookie',
-                                 f'kg_adm={token}; Path=/; Max-Age=604800; SameSite=Lax; HttpOnly')
-                self.send_header('Content-Length', '0')
-                self.end_headers()
-                return
-            ok = bool(sh.get('admin_pass_hash')) and _verify_password(pwd, sh['admin_pass_hash'])
-            if not ok:
+            if not _friend_login_ok(load_shares(), user, pwd):
                 login_failed(ip)
-                return self._send(200, _ADMIN_LOGIN_HTML.replace('__ERR__', '管理密码不对').encode(),
+                return self._send(200, _ADMIN_LOGIN_HTML.replace('__ERR__', '账号或密码不对').encode(),
                                   'text/html; charset=utf-8')
             login_succeeded(ip)
-            token = _create_adm_session('admin')
+            token = _create_adm_session(user)
             self.send_response(303)
             self.send_header('Location', '/')
             self.send_header('Set-Cookie',
@@ -1860,10 +1810,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {'error': str(e)})
         if self.path == '/api/lan':
             p = self._body()
-            if p.get('on') and not load_shares().get('admin_pass_hash'):
-                return self._send(400, {'error': '开放局域网前先设置管理密码'
-                                        '（🎁 朋友盲盒 → 🔐 访问 → 管理页密码）',
-                                        'need_admin_pass': True})
             port, ips = rebind(bool(p.get('on')))
             msg = '已开放局域网访问' if p.get('on') else '已恢复仅本机访问'
             return self._send(200, {'ok': True, 'lan': bool(p.get('on')), 'port': port,
@@ -2021,26 +1967,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {'ok': True, 'pool_dirs': dirs})
             if 'admin_auth' in p:
                 sh = load_shares()
-                want = bool(p.get('admin_auth'))
-                if want and not sh.get('admin_pass_hash'):
-                    return self._send(400, {'error': '先设置管理密码再开启（在下方填新密码保存）',
-                                            'need_admin_pass': True})
-                if not want and (docker_mode() or _STATE.get('lan')):
-                    return self._send(400, {'error': 'Docker/局域网模式下管理页必须有密码，不能关闭'})
-                sh['admin_auth'] = want
+                sh['admin_auth'] = bool(p.get('admin_auth'))
                 save_shares(sh)
                 return self._send(200, {'ok': True, 'admin_auth': sh['admin_auth']})
-            if 'admin_pass' in p:
-                # 设置/修改管理密码（已登录管理页才能改；改完旧会话全部失效）
-                new_pass = str(p.get('admin_pass') or '')
-                if len(new_pass) < 6:
-                    return self._send(400, {'error': '管理密码至少 6 位'})
-                sh = load_shares()
-                sh['admin_pass_hash'] = _hash_password(new_pass)
-                sh['admin_auth'] = True
-                save_shares(sh)
-                _adm_sessions.clear()
-                return self._send(200, {'ok': True, 'adminPassSet': True})
             if 'nick' in p:
                 # 盲盒页昵称覆盖（多作者混合时不再只显示第一个作者的名字）
                 sh = load_shares()
@@ -2354,27 +2283,15 @@ input:focus{border-color:#4c9aff;box-shadow:0 0 0 3px rgba(76,154,255,.2)}
 <div class="card">
  <div class="ic">🛡️</div>
  <h1>管理页登录</h1>
- <p>已开启管理页密码保护，输入管理密码</p>
+ <p>已开启管理页密码保护，输入朋友盲盒的账号即可</p>
  <form method="POST" action="/api/admin-login">
-  <input name="pass" type="password" placeholder="管理密码" required autofocus>
+  <input name="user" placeholder="账号" required>
+  <input name="pass" type="password" placeholder="密码（免密账号留空）">
   <button class="btn" type="submit">进 入</button>
  </form>
  <div class="err">__ERR__</div>
 </div>
 </body></html>'''
-_ADMIN_SETUP_HTML = _ADMIN_LOGIN_HTML.replace(
-    '<title>登录 · 管理页</title>', '<title>设置管理密码</title>').replace(
-    '<h1>管理页登录</h1>', '<h1>设置管理密码</h1>').replace(
-    '<p>已开启管理页密码保护，输入管理密码</p>',
-    '<p>首次使用先设一个管理密码。设置令牌在服务日志里（Docker 看容器日志）；'
-    '桌面版仅本机访问时令牌可留空。'
-    '也可以在 compose 里设环境变量 KG_ADMIN_PASSWORD 直接指定。</p>').replace(
-    '<form method="POST" action="/api/admin-login">',
-    '<form method="POST" action="/api/admin-setup">'
-    '<input name="token" placeholder="设置令牌（日志里那串）">').replace(
-    'placeholder="管理密码" required autofocus',
-    'placeholder="新管理密码（至少 6 位）" required').replace(
-    '>进 入</button>', '>设 置 并 进 入</button>')
 _G_SESS_TTL = 7 * 86400
 
 
@@ -2865,20 +2782,6 @@ def main():
         lan = host != '127.0.0.1'
     if lan and host == '127.0.0.1':
         host = '0.0.0.0'
-    # 管理密码：环境变量 KG_ADMIN_PASSWORD 可直接指定（Docker 推荐）；
-    # 没指定又处于 Docker/局域网模式时，生成一次性设置令牌打印到日志，
-    # 打开管理页凭令牌创建密码——管理页不再默认无密码暴露。
-    _STATE['lan'] = lan
-    env_admin_pass = os.environ.get('KG_ADMIN_PASSWORD') or ''
-    if env_admin_pass:
-        sh = load_shares()
-        if not (sh.get('admin_pass_hash')
-                and _verify_password(env_admin_pass, sh['admin_pass_hash'])):
-            sh['admin_pass_hash'] = _hash_password(env_admin_pass)
-        sh['admin_auth'] = True
-        save_shares(sh)
-    elif admin_setup_needed(load_shares()):
-        admin_setup_token()
     if port == 0:
         existing = find_running_instance()
         if existing:
