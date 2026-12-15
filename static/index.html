@@ -389,6 +389,14 @@ footer{padding-bottom:40px}
       <span>🖥️ 开机自启（启动后台常驻服务，托盘可控制）</span>
       <span class="sw"><input type="checkbox" id="autoStartSw" onchange="saveAutoStart(this)"><i></i></span>
     </div>
+    <div style="margin-top:12px">
+      <label class="fl">🔔 备份完成推送（Bark / Server酱 / Webhook）</label>
+      <div style="display:flex;gap:8px">
+        <input type="text" id="notifyUrl" placeholder="https://api.day.app/你的Key/{title}/{body} 或 Server酱 SendKey 地址" style="flex:1">
+        <button class="btn small" onclick="saveNotify()">保存并测试</button>
+      </div>
+      <div class="hint">填 Bark 推送地址或 Server酱地址，备份完成时推到你手机；留空不推送。保存时会发一条测试。</div>
+    </div>
     <details style="margin-top:10px">
       <summary>📜 任务历史（最近 30 次）</summary>
       <div class="inner" id="histRows" style="color:var(--text2);font-size:12px;line-height:2">加载中…</div>
@@ -777,7 +785,7 @@ function shareModal(){
   if(document.getElementById('shMask')) { document.getElementById('shMask').remove(); return; }
   const m = document.createElement('div'); m.id='shMask';
   m.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:flex;align-items:center;justify-content:center';
-  m.innerHTML = `<div id="shBox" style="background:var(--card);color:var(--text);border-radius:18px;max-width:520px;width:92%;max-height:88vh;overflow-y:auto;padding:20px 22px;position:relative;text-align:center">
+  m.innerHTML = `<div id="shBox" style="background:var(--card);color:var(--text);border-radius:18px;max-width:640px;width:94%;max-height:90vh;overflow-y:auto;padding:20px 22px;position:relative;text-align:center">
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
       <div style="font-size:16px;font-weight:700;flex:1;text-align:left">🎁 朋友盲盒</div>
       <button class="btn small ghost" style="padding:5px 12px" onclick="document.getElementById('shMask').remove()">关闭</button>
@@ -1609,6 +1617,14 @@ async function loadOps(){
     const hr = document.getElementById('histRows');
     if (hr) hr.innerHTML = rows || '还没有任务记录';
   }catch(e){}
+}
+async function saveNotify(){
+  const url = document.getElementById('notifyUrl').value.trim();
+  try{
+    const j = await (await fetch('/api/notify-config', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({url})})).json();
+    toast(j.ok ? (url ? '🔔 已保存，测试推送已发出' : '已关闭推送') : '保存失败');
+  }catch(e){ toast('保存失败'); }
 }
 loadOps(); setInterval(loadOps, 6000);
 </script>

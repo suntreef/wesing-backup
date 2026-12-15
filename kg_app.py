@@ -1626,7 +1626,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, f'<html><body style="font-family:sans-serif;padding:40px"><h2>🎁 盲盒页加载失败</h2><p>{e}</p><p>请确认已完成至少一次备份。</p></body></html>'.encode(), 'text/html; charset=utf-8')
             if not entries:
                 return self._send(200, '<html><body style="font-family:sans-serif;padding:40px;text-align:center"><h2>🎁 盲盒歌单</h2><p>还没有可分享的备份目录。</p><p>请先在工具页完成一次备份。</p></body></html>'.encode(), 'text/html; charset=utf-8')
-            html = render_guest_page(entries, profile, unlocked, history, today_keys, today_date, festival)
+            html = render_guest_page(entries, profile, unlocked, history, today_keys, today_date, festival,
+                                     plays_map=all_plays(load_shares().get('dir') or '.'))
             # 分享卡片 og:image 需要绝对地址：反代域名优先，其次按 Host 头
             _base = (load_shares().get('guest_base') or '').rstrip('/')
             if not _base:
@@ -2143,6 +2144,14 @@ class Handler(BaseHTTPRequestHandler):
             _STATE['thread'] = t
             t.start()
             return self._send(200, {'ok': True})
+        if self.path == '/api/notify-config':
+            p = self._body()
+            sh = load_shares()
+            sh['notify_url'] = str(p.get('url') or '').strip()[:500]
+            save_shares(sh)
+            if sh['notify_url']:
+                send_notify('🔔 推送测试', '全民K歌备份的推送已接通，备份完成会通知你。')
+            return self._send(200, {'ok': True})
         if self.path == '/api/quit':
             self._send(200, {'ok': True})
             threading.Timer(0.4, _quit).start()
@@ -2182,9 +2191,41 @@ def _run_job(target, args, job):
         job.log(f'任务结束（{job.state}）: {e}' if job.state == 'error' else f'任务结束（{job.state}）')
     finally:
         try:
+            if job.state == 'done':
+                st = job.stats or {}
+                send_notify('🎵 全民K歌备份完成',
+                            f"新增 {int(st.get('ok') or 0)} 首，跳过 {int(st.get('skip') or 0)} 首"
+                            + (f"，失败 {int(st.get('fail') or 0)} 首" if st.get('fail') else ''))
+        except Exception:
+            pass
+        try:
             _record_run_history(target, job)
         except Exception:
             pass
+
+
+def send_notify(title, body):
+    """备份完成等事件推送到机主手机：shares.notify_url 支持 Bark / Server酱 / 通用 Webhook。
+    URL 里可用 {title} {body} 占位（自动 URL 编码）；无占位则 POST JSON。"""
+    url = (load_shares().get('notify_url') or '').strip()
+    if not url:
+        return
+    def _send():
+        try:
+            import urllib.request, urllib.parse
+            if '{title}' in url or '{body}' in url:
+                u = url.replace('{title}', urllib.parse.quote(title)).replace(
+                    '{body}', urllib.parse.quote(body))
+                req = urllib.request.Request(u, headers={'User-Agent': 'wesing-backup'})
+            else:
+                data = json.dumps({'title': title, 'body': body,
+                                   'text': title, 'desp': body}).encode()
+                req = urllib.request.Request(url, data=data, headers={
+                    'Content-Type': 'application/json', 'User-Agent': 'wesing-backup'})
+            urllib.request.urlopen(req, timeout=10).read()
+        except Exception:
+            pass
+    threading.Thread(target=_send, daemon=True).start()
 
 
 def _record_run_history(target, job):

@@ -57,7 +57,7 @@ PLAY_URL = 'https://node.kg.qq.com/play?s={shareid}'
 PAGE_SIZE = 15  # 服务端上限，更大的 num 会被拒绝
 
 APP_NAME = '全民K歌备份工具'
-APP_VERSION = '1.15.0'
+APP_VERSION = '1.16.0'
 DETAIL_API = 'https://node.kg.qq.com/fcgi-bin/kg_ugc_getdetail'
 
 
@@ -2295,7 +2295,27 @@ GUEST_TEMPLATE = r"""<!DOCTYPE html>
 <meta name="apple-mobile-web-app-title" content="盲盒歌单">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<style>/*__PW_CSS__*/</style>
+<style>/*__PW_CSS__*/
+/* 2026-12 盲盒页优化：今日区焦点 / 歌柜网格 / 最热榜 / 留言悬浮钮 */
+.today{position:relative;border:1px solid rgba(255,215,106,.35);
+ box-shadow:0 18px 50px rgba(255,180,60,.14),inset 0 1px 0 rgba(255,255,255,.12)}
+.today .gift{filter:drop-shadow(0 12px 28px rgba(255,190,70,.45))}
+#openBtn{font-size:16px;padding:14px 34px;box-shadow:0 12px 30px rgba(255,190,70,.35)}
+@media (max-width:640px){.cabinet{grid-template-columns:repeat(3,1fr);gap:10px}}
+.hot-list{display:flex;flex-direction:column;gap:8px}
+.hot-row{display:flex;align-items:center;gap:12px;padding:9px 12px;border-radius:14px;cursor:pointer;
+ background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.07)}
+.hot-row:active{transform:scale(.985)}
+.hot-row .rk{font-size:17px;font-weight:800;width:26px;text-align:center;color:#ffd76a;flex:none}
+.hot-row img{width:44px;height:44px;border-radius:10px;object-fit:cover;flex:none;background:#222}
+.hot-row .ht{min-width:0;flex:1}
+.hot-row .ht .t{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hot-row .ht .s{font-size:11.5px;color:#9aa6bb;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hot-row .hp{font-size:11.5px;color:#ffd76a;flex:none}
+.cmt-fab{position:fixed;right:16px;bottom:calc(96px + env(safe-area-inset-bottom));z-index:60;
+ width:52px;height:52px;border-radius:50%;border:1px solid rgba(255,255,255,.14);cursor:pointer;
+ background:rgba(24,30,48,.92);color:#fff;font-size:22px;box-shadow:0 14px 36px rgba(0,0,0,.5)}
+</style>
 <meta property="og:title" content="__FEST_TITLE____NICK__ 的盲盒歌单">
 <meta property="og:description" content="每天解锁一首歌的盲盒歌单 🎁 · 共 __TOTAL__ 首作品 · 点开开盒听歌">
 <meta property="og:image" content="__OGIMAGE__">
@@ -2765,7 +2785,12 @@ body.light ::-webkit-scrollbar-thumb:hover{background:rgba(0,0,0,.34);background
   <button class="wall-btn" onclick="openPosterWall()" title="海报墙播放模式：封面铺成墙，可四向拖动">🖼 海报墙</button></div>
  <div class="cabinet" id="cabinet"></div>
 
- <div class="sec"><h2>💬 我的留言</h2><span>仅你和 __NICK__ 可见</span></div>
+ <div id="hotSec" style="display:none">
+  <div class="sec"><h2>🔥 大家都在听</h2><span>按播放次数</span></div>
+  <div class="hot-list" id="hotList"></div>
+ </div>
+
+ <div class="sec" id="cmtSec"><h2>💬 我的留言</h2><span>仅你和 __NICK__ 可见</span></div>
  <div class="comments-sec">
   <div class="comment-form">
    <input class="cname" id="cName" placeholder="你的昵称（默认当前账号）" maxlength="20">
@@ -2778,6 +2803,7 @@ body.light ::-webkit-scrollbar-thumb:hover{background:rgba(0,0,0,.34);background
  <div class="sec"><h2>📅 掉落日历</h2><span>每一首都有自己的日期</span></div>
  <div class="history" id="history"></div>
 </div>
+<button class="cmt-fab" onclick="document.getElementById('cmtSec').scrollIntoView({behavior:'smooth'})" title="留言">💬</button>
 <button class="theme-toggle" onclick="toggleTheme()" title="切换主题">🌗</button>
 <button class="msg-toggle" id="msgBtn" onclick="openMsgCenter()" title="__NICK__ 的消息">📮<b class="mdot" id="msgDot"></b></button>
 <script>
@@ -3433,6 +3459,20 @@ function refreshPlayBadges(){
     if (dt && pc) { dt.textContent = dt.textContent.split(' · ')[0] + ' · 我听了 ' + pc + ' 次'; }
   });
 }
+(function renderHot(){
+  const hot = SONGS.map((s, i) => ({s, i}))
+    .filter(x => !x.s.locked && !isTodayHidden(x.s) && (x.s.plays || 0) > 0)
+    .sort((a, b) => b.s.plays - a.s.plays).slice(0, 5);
+  if (!hot.length) return;
+  document.getElementById('hotSec').style.display = '';
+  document.getElementById('hotList').innerHTML = hot.map((x, r) =>
+    '<div class="hot-row" onclick="playSong(' + x.i + ')">' +
+    '<span class="rk">' + (r + 1) + '</span>' +
+    (x.s.cover ? '<img src="' + x.s.cover + '" alt="" loading="lazy">' : '<img alt="">') +
+    '<div class="ht"><div class="t">' + escC(x.s.title) + '</div>' +
+    '<div class="s">' + escC(x.s.singer || x.s.song || '') + '</div></div>' +
+    '<span class="hp">▶ ' + x.s.plays + ' 次</span></div>').join('');
+})();
 loadComments();
 /* 留言/播放数定时同步：别人新留的言不用刷新页面也能看到 */
 setInterval(loadComments, 60000);
@@ -3753,7 +3793,7 @@ def _posterwall_assets():
     return _PW_ASSETS
 
 
-def render_guest_page(entries, profile, unlocked_keys, history, today_keys, today_date, festival=None):
+def render_guest_page(entries, profile, unlocked_keys, history, today_keys, today_date, festival=None, plays_map=None):
     """生成朋友盲盒页（kg_app 动态调用）。unlocked_keys 为已解锁歌曲键集合。"""
     def esc(s):
         return html_mod.escape(str(s if s is not None else ''))
@@ -3801,6 +3841,7 @@ def render_guest_page(entries, profile, unlocked_keys, history, today_keys, toda
             'torder': (list(today_keys).index(k) if k in today_keys else -1),
             'festival': e.get('_fest') or '',
             'author': (pool2nick.get(e.get('_pool') or '', '') if multi_author else ''),
+            'plays': int((plays_map or {}).get(k) or 0),
         })
     # uk/festival 必须带上：日历靠 uk 隐藏未拆的今日歌、靠 festival 标「🎁 加更」
     hist = [{'date': h['date'], 'title': h['title'], 'singer': h.get('singer') or '',
