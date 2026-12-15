@@ -767,7 +767,7 @@ function shareModal(){
         <button class="btn small" onclick="saveAuth()">添加</button>
       </div>
       <div id="shAccounts"></div>
-      <div style="font-size:11px;color:var(--text2);margin-top:8px">密码按账号各管各的：清空保存 = 这个账号免密。</div>
+      <div style="font-size:11px;color:var(--text2);margin-top:8px">密码按账号各管各的，哈希存储、不回显：改密码填新值保存，留空不改；想改回免密点「清密码」。</div>
     </div>
       <div style="border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:0 0 8px;text-align:left">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
@@ -775,9 +775,13 @@ function shareModal(){
           <span class="sw"><input type="checkbox" id="admAuthSw" onchange="saveAdminAuth(this)"><i></i></span>
         </div>
         <div style="font-size:10.5px;color:var(--text2);margin-top:6px;line-height:1.7">
-          开启后：打开本工具页需要用上面配置的朋友盲盒账号登录（防局域网内他人误触）。<br>
-          朋友的盲盒页不受影响。登录 Cookie 有效期 7 天。<span id="admAuthState"></span>
+          管理页有独立密码（和朋友盲盒账号分开，朋友进不了管理页）。<br>
+          Docker 部署 / 开放局域网时必须有管理密码，不能关闭。登录 Cookie 有效期 7 天。<span id="admAuthState"></span>
           <button class="btn ghost small" style="padding:3px 10px;margin-left:6px" onclick="admLogout()">退出管理登录</button></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+          <input id="admPassNew" type="password" placeholder="新管理密码（至少 6 位）" style="flex:1;min-width:160px;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:12px">
+          <button class="btn small" onclick="saveAdminPass()">保存管理密码</button>
+        </div>
       </div>
 
     <!-- ===== 页签：朋友留言 ===== -->
@@ -857,7 +861,8 @@ async function refreshShare(){
   const asw = document.getElementById('admAuthSw');
   if (asw) asw.checked = !!s.adminAuth;
   const ast = document.getElementById('admAuthState');
-  if (ast) ast.textContent = s.adminAuth ? '（当前：已开启）' : '（当前：未开启）';
+  if (ast) ast.textContent = s.adminPassSet ? '（管理密码已设置）' : '（还没设置管理密码）';
+  if (asw) asw.disabled = !!s.docker;
   renderAccounts(s.accounts || []);
   const qr = document.getElementById('shQr'), url = s.guestUrl;
   window.__guestUrl = url || '';
@@ -1101,9 +1106,19 @@ async function visitorDetail(vid){
   m.onclick = e => { if(e.target === m) m.remove(); };
   document.body.appendChild(m);
 }
+async function saveAdminPass(){
+  const v = document.getElementById('admPassNew').value;
+  if (!v || v.length < 6) { toast('管理密码至少 6 位'); return; }
+  try{
+    const r = await (await fetch('/api/share', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({admin_pass: v})})).json();
+    if (r.ok) { toast('管理密码已保存，重新登录一次'); setTimeout(() => location.reload(), 900); }
+    else toast(r.error || '保存失败');
+  }catch(e){ toast('保存失败'); }
+}
 async function saveAdminAuth(sw){
   const on = !!sw.checked;
-  if (on && !confirm('开启后，打开管理页需要登录（用朋友盲盒的账号）。确定开启？')) { sw.checked = false; return; }
+  if (on && !confirm('开启后，打开管理页需要输入管理密码。确定开启？')) { sw.checked = false; return; }
   try{
     const r = await (await fetch('/api/share', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({admin_auth: on})})).json();
@@ -1111,7 +1126,7 @@ async function saveAdminAuth(sw){
       toast(on ? '已开启管理页密码保护' : '已关闭管理页密码保护');
       if (on) setTimeout(() => location.reload(), 900);
       else { const ast = document.getElementById('admAuthState'); if (ast) ast.textContent = '（当前：未开启）'; }
-    } else { toast(r.error || '保存失败'); sw.checked = !on; }
+    } else { toast(r.error || '保存失败'); sw.checked = !on; if (r.need_admin_pass) document.getElementById('admPassNew')?.focus(); }
   }catch(e){ toast('保存失败'); sw.checked = !on; }
 }
 function admLogout(){
@@ -1140,11 +1155,12 @@ function renderAccounts(accounts){
   el.innerHTML = accounts.map((a,i)=>`
     <div data-i="${i}" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:6px 0;border-bottom:1px dashed var(--track)">
       <input class="acc-user" value="${esc(a.user)}" placeholder="用户名" style="width:96px;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:12px">
-      <input class="acc-pass" type="password" value="${esc(a.pass||'')}" placeholder="密码（留空=免密）" style="width:110px;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:12px">
+      <input class="acc-pass" type="password" value="" placeholder="${a.pass_set ? '已设密码（留空不改）' : '密码（留空=免密）'}" style="width:150px;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:12px">
       <input class="acc-note" value="${esc(a.note||'')}" placeholder="备注（如：张三·手机）" style="flex:1;min-width:110px;padding:5px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);font-size:12px">
       <label style="font-size:11px;display:inline-flex;align-items:center;gap:4px;white-space:nowrap">
         <input type="checkbox" class="acc-en" ${a.disabled?'':'checked'}>启用</label>
       <button class="btn small" style="padding:4px 10px;font-size:11px" onclick="saveAcc(${i})">保存</button>
+      ${a.pass_set ? `<button class="btn small ghost" style="padding:4px 10px;font-size:11px" onclick="clearAccPass(${i})">清密码</button>` : ''}
       <button class="btn small danger" style="padding:4px 10px;font-size:11px" onclick="delAcc(${i})">删除</button>
     </div>`).join('');
   el.dataset.orig = JSON.stringify(accounts.map(a=>a.user));
@@ -1160,6 +1176,15 @@ function accFromRow(i){
 async function saveAcc(i){
   const acc = accFromRow(i);
   if(!acc || !acc.user){ alert('用户名不能为空'); return; }
+  const r = await fetch('/api/share', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({auth_account: acc})});
+  const j = await r.json().catch(()=>({}));
+  if(j.ok) refreshShare(); else alert(j.error || '保存失败');
+}
+async function clearAccPass(i){
+  const acc = accFromRow(i);
+  if(!acc || !confirm(`确定清除账号「${acc.orig_user}」的密码？清除后这个账号免密登录。`)) return;
+  acc.clear_pass = true; acc.pass = '';
   const r = await fetch('/api/share', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({auth_account: acc})});
   const j = await r.json().catch(()=>({}));
@@ -1264,7 +1289,8 @@ async function refreshLan(){
 }
 async function toggleLan(cb){
   cb.disabled = true;
-  await fetch('/api/lan', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({on: cb.checked})}).catch(()=>{});
+  const lr = await fetch('/api/lan', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({on: cb.checked})}).then(r=>r.json()).catch(()=>null);
+  if (lr && !lr.ok) { alert(lr.error || '操作失败'); cb.checked = false; cb.disabled = false; return; }
   cb.disabled = false;
   refreshLan();
 }

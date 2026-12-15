@@ -128,6 +128,63 @@ class TestPlays(VisitorCase):
         self.assertEqual(data['v:abcdefabcdef1234']['plays'], {'k02': 1})
 
 
+class TestGrants(VisitorCase):
+    def _set_grants(self, vid, grants):
+        st, data = app.visitor_state(self.share, vid)
+        st['grants'] = grants
+        data[vid] = st
+        app.save_visitors(self.share, data)
+
+    def test_new_grant_does_not_displace_opened_grant_same_day(self):
+        """回归：拆开加赠 A 后再送 B，A 不能从今日堆叠消失、B 不能顶到 A 的位置。
+
+        前端按「已拆张数」判断进度：堆叠若变成 [日常, B] 且已拆 2 张，
+        B 会被误判成已拆、A 从今日揭晓里被顶掉。正确堆叠是 [日常, A, B]。
+        """
+        vid = 'u:alice'
+        self.set_day('2026-11-01')
+        app.blindbox_state(vid)  # 建档
+        self._set_grants(vid, [{'uk': 'k05', 'at': '2026-11-01'}])
+        _e, _p, _u, _h, tk, _td, _f = app.blindbox_state(vid)
+        self.assertEqual(tk[-1], 'k05')
+        # 拆开日常 + 加赠 A
+        app.mark_opened(self.share, vid, 2)
+        app.mark_grants_opened(self.share, vid, tk)
+        # 机主再送一张 B
+        st, data = app.visitor_state(self.share, vid)
+        st['grants'].append({'uk': 'k06', 'at': '2026-11-01'})
+        data[vid] = st
+        app.save_visitors(self.share, data)
+        _e, _p, unlocked, _h, tk2, _td, _f = app.blindbox_state(vid)
+        self.assertEqual(tk2[-2:], ['k05', 'k06'],
+                         '已拆的 A 必须留在原位置，新送的 B 追加在后面')
+        self.assertIn('k05', unlocked)
+        self.assertIn('k06', unlocked)
+        # 第二天：A 退出今日堆叠（仍永久解锁），没拆的 B 继续留在堆叠
+        self.set_day('2026-11-02')
+        _e, _p, unlocked2, _h, tk3, _td, _f = app.blindbox_state(vid)
+        self.assertNotIn('k05', tk3)
+        self.assertIn('k06', tk3)
+        self.assertIn('k05', unlocked2, '退出堆叠不等于重新锁定')
+
+    def test_grant_opened_on_later_day_stays_in_stack_that_day(self):
+        """昨天送的加赠今天才拆：今天再送新的，同样不能顶掉它。"""
+        vid = 'u:bob'
+        self.set_day('2026-11-01')
+        app.blindbox_state(vid)
+        self._set_grants(vid, [{'uk': 'k07', 'at': '2026-11-01'}])
+        self.set_day('2026-11-02')
+        _e, _p, _u, _h, tk, _td, _f = app.blindbox_state(vid)
+        self.assertIn('k07', tk)
+        app.mark_grants_opened(self.share, vid, ['k07'])
+        st, data = app.visitor_state(self.share, vid)
+        st['grants'].append({'uk': 'k08', 'at': '2026-11-02'})
+        data[vid] = st
+        app.save_visitors(self.share, data)
+        _e, _p, _u, _h, tk2, _td, _f = app.blindbox_state(vid)
+        self.assertEqual(tk2[-2:], ['k07', 'k08'])
+
+
 class TestIdentityFormat(unittest.TestCase):
     def test_regex_rejects_junk(self):
         self.assertTrue(app._VID_RE.match('0123456789abcdef'))

@@ -34,7 +34,7 @@
 2. 双击运行，浏览器会自动打开操作页面
 3. 粘贴主页链接 → 点「开始备份」，完事
 
-> macOS / Linux 用户：`pip install requests && python kg_app.py`（或 `python kg_backup.py <主页链接>` 用命令行）
+> macOS / Linux 用户：`pip install -r requirements.txt && python kg_app.py`（或 `python kg_backup.py <主页链接>` 用命令行）
 
 ## 🚀 使用方法
 
@@ -43,7 +43,7 @@
 **命令行**：
 
 ```bash
-pip install requests
+pip install -r requirements.txt
 
 # 备份全部公开作品
 python kg_backup.py "https://kg.qq.com/node/personal?uid=xxxxxxxxxxxxxxxx"
@@ -130,7 +130,7 @@ Emby / Plex / Jellyfin <b>不读</b>这个 JSON（它是给你和程序看的完
 
 ```bash
 # Windows: download KG-Backup.exe from Releases and double-click, or:
-pip install requests
+pip install -r requirements.txt
 python kg_app.py                                   # GUI (opens your browser)
 python kg_backup.py "https://kg.qq.com/node/personal?uid=xxx"   # CLI, all public works
 python kg_backup.py <uid> --cookie-file cookie.txt              # include private works
@@ -156,8 +156,10 @@ Run **locally only**; no data collection. Please back up only your own or author
 - 未解锁的歌显示为 ❓ 神秘卡片（服务端真实拦截音频/封面，防手快扒文件）
 - 掉落日历记录每一首的日期；底部播放条可连播已解锁的歌，播放时显示当前歌词
 - **独立盲盒端口 8766**（Docker 自动开放）：只有盲盒页、无任何管理功能，可放心分享
-- **访问控制**：盲盒弹窗可设「无需验证 / 仅账号 / 账号+密码」（HTTP Basic 认证）；
-  管理页（8765）请勿直接暴露公网
+- **访问控制**：盲盒弹窗可设「无需验证 / 仅账号 / 账号+密码」（自定义登录页，
+  兼容旧的 HTTP Basic 链接）；朋友密码哈希存储。管理页（8765）有**独立管理密码**
+  （和朋友账号分开，朋友进不了管理页），Docker/局域网模式下必须设置、不能关闭；
+  仍请勿把管理页直接暴露公网
 - **旧备份目录升级**：盲盒弹窗点「🆙 升级此目录」，原地补齐歌词/标签/新页面（不重新下载）
 
 ## 🐳 Docker 部署（可选，NAS/服务器玩家）
@@ -167,13 +169,19 @@ Run **locally only**; no data collection. Please back up only your own or author
 ```bash
 # 方式一：直接用发布镜像（推荐）
 docker run -d --name wesing-backup -p 8765:8765 -p 8766:8766 \
-  -v "$PWD/backups:/data" --restart unless-stopped \
+  -v "$PWD/backups:/data" -e KG_ADMIN_PASSWORD=改成你的管理密码 \
+  --restart unless-stopped \
   ghcr.io/suntreef/wesing-backup:latest
 
 # 方式二：本仓库构建（改了代码就用这个）
 git clone https://github.com/suntreef/wesing-backup && cd wesing-backup
 docker compose build && docker compose up -d
 ```
+
+**管理密码（Docker 必设）**：用环境变量 `KG_ADMIN_PASSWORD` 直接指定（上面命令/compose 里改）；
+不指定时首次打开管理页会出设置页，设置令牌打印在容器日志里（`docker logs wesing-backup`），
+凭令牌创建管理密码。管理密码与朋友盲盒账号完全分开。
+用域名反代管理页时，再加环境变量 `KG_ALLOWED_HOSTS=你的域名` 放行该域名（防 DNS rebinding 的 Host 白名单）。
 
 **Docker 版专属说明：**
 
@@ -190,7 +198,7 @@ docker compose build && docker compose up -d
 
 ```bash
 docker pull ghcr.io/suntreef/wesing-backup:latest && docker compose up -d --force-recreate
-# 或锁定版本：ghcr.io/suntreef/wesing-backup:1.11.1
+# 或锁定版本：ghcr.io/suntreef/wesing-backup:1.12.29
 ```
 
 镜像内置 ffmpeg（自动嵌标签/MP3 副本）。旧备份目录放进挂载卷后重跑一次备份即可自动升级（补歌词/标签，无需重新下载音频）。镜像仅用于个人备份，请勿公开暴露到公网。

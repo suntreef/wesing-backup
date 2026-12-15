@@ -71,20 +71,138 @@ def _shares_file():
     return os.path.join(data_root(), 'shares.json')
 
 
+def _hash_password(pwd):
+    """pbkdf2 哈希存储密码，格式 pbkdf2$迭代次数$salt_hex$hash_hex。"""
+    import secrets as _sec
+    salt = _sec.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac('sha256', str(pwd).encode('utf-8'), salt, 200000)
+    return 'pbkdf2$200000$%s$%s' % (salt.hex(), dk.hex())
+
+
+def _verify_password(pwd, stored):
+    """校验密码与 pbkdf2 哈希（常数时间比较）。"""
+    import hmac as _hmac
+    try:
+        algo, iters, salt_hex, hash_hex = str(stored or '').split('$')
+        if algo != 'pbkdf2':
+            return False
+        dk = hashlib.pbkdf2_hmac('sha256', str(pwd).encode('utf-8'),
+                                  bytes.fromhex(salt_hex), int(iters))
+        return _hmac.compare_digest(dk.hex(), hash_hex)
+    except Exception:
+        return False
+
+
+def account_has_password(acc):
+    return bool(acc.get('pass_hash') or acc.get('pass'))
+
+
+def account_password_ok(acc, pwd):
+    if acc.get('pass_hash'):
+        return _verify_password(pwd, acc['pass_hash'])
+    if acc.get('pass'):  # 老数据明文（load_shares 时会迁移成哈希）
+        import hmac as _hmac
+        return _hmac.compare_digest(str(acc['pass']), str(pwd))
+    return False
+
+
+def _migrate_passwords(sh):
+    """把 shares 里的明文密码（朋友账号 + 管理密码）就地换成哈希。返回是否改动。"""
+    changed = False
+    for acc in (sh.get('accounts') or []):
+        if isinstance(acc, dict) and acc.get('pass'):
+            acc['pass_hash'] = _hash_password(acc.pop('pass'))
+            changed = True
+    if sh.get('admin_pass'):
+        sh['admin_pass_hash'] = _hash_password(sh.pop('admin_pass'))
+        changed = True
+    return changed
+
+
+def public_accounts(accounts):
+    """给管理页前端的账号列表：不带密码/哈希，只带「是否已设密码」。"""
+    out = []
+    for a in accounts or []:
+        if not isinstance(a, dict):
+            continue
+        out.append({'user': a.get('user') or '', 'note': a.get('note') or '',
+                    'disabled': bool(a.get('disabled')),
+                    'pass_set': account_has_password(a)})
+    return out
+
+
 def load_shares():
     try:
         with open(_shares_file(), encoding='utf-8') as f:
-            return json.load(f)
+            sh = json.load(f)
     except Exception:
         return {'dir': '', 'since': ''}
+    if isinstance(sh, dict) and _migrate_passwords(sh):
+        # 老版本明文密码：读到就立刻落盘成哈希，不等下次保存
+        try:
+            with open(_shares_file(), 'w', encoding='utf-8') as f:
+                json.dump(sh, f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+    return sh
 
 
 def save_shares(sh):
+    _migrate_passwords(sh)
     try:
         with open(_shares_file(), 'w', encoding='utf-8') as f:
             json.dump(sh, f, ensure_ascii=False, indent=1)
     except Exception:
         pass
+
+
+# 登录失败限速：同一 IP 5 分钟内失败 10 次就暂时拒绝（防在线爆破）
+_login_fails = {}
+
+
+def login_rate_limited(ip):
+    now = time.time()
+    fails = [t for t in _login_fails.get(ip, []) if now - t < 300]
+    _login_fails[ip] = fails
+    return len(fails) >= 10
+
+
+def login_failed(ip):
+    _login_fails.setdefault(ip, []).append(time.time())
+
+
+def login_succeeded(ip):
+    _login_fails.pop(ip, None)
+
+
+# 管理密码首次设置的一次性令牌：Docker/局域网模式下没设管理密码时生成，
+# 只打印到服务日志（容器日志/本机控制台），凭它在设置页创建管理密码。
+# 这样既不用默认无密码暴露管理页，也不会被局域网里的人抢先设置。
+_setup_token = ''
+
+
+def admin_setup_token():
+    global _setup_token
+    if not _setup_token:
+        import secrets as _sec
+        _setup_token = _sec.token_hex(8)
+        print('🔐 管理页尚未设置密码：打开管理页后输入设置令牌创建。'
+              f'本次启动的设置令牌：{_setup_token}'
+              '（也可在 compose 里设环境变量 KG_ADMIN_PASSWORD 直接指定管理密码）',
+              flush=True)
+    return _setup_token
+
+
+def admin_required(sh):
+    """管理页是否必须登录：手动开启 / Docker 部署 / 已开放局域网，任一即必须。
+
+    Docker 里管理端口绑 0.0.0.0，默认无密码等于把管理页裸奔在局域网；
+    桌面版仅本机监听时不强制（本机用户本来就能碰到数据文件）。"""
+    return bool(sh.get('admin_auth') or docker_mode() or _STATE.get('lan'))
+
+
+def admin_setup_needed(sh):
+    return admin_required(sh) and not sh.get('admin_pass_hash')
 
 
 def share_entries(scope='pool'):
@@ -347,10 +465,39 @@ def grant_to_visitor(share_dir, vid, extra=0, msg=''):
             uk = _uk(p)
             used.add(uk)
             grants.append({'uk': uk, 'at': today})
-        st['grants'] = grants[-120:]
+        # grants 是永久解锁记录，不能截断：截掉最旧的等于把已开出的歌重新锁回去
+        st['grants'] = grants
     data[vid] = st
     save_visitors(share_dir, data)
     return st['bonus']
+
+
+def mark_grants_opened(share_dir, vid, uks):
+    """把已拆的加赠歌记成「已拆」并记录拆开日期（一次性生效、永久解锁）。
+
+    拆开日期很关键：今日堆叠按「已拆张数」判断拆到哪一张，如果已拆的
+    加赠歌从今日堆叠里消失，之后再送一张新加赠就会顶到它的位置上，
+    表现为「新赠送的把之前开出来的顶掉了」、新歌还会被误判成已拆。
+    所以今天拆开的加赠歌当天必须留在今日堆叠的原位置（见 blindbox_state）。
+    """
+    st, data = visitor_state(share_dir, vid)
+    gset = {g.get('uk') for g in (st.get('grants') or [])}
+    go = st.setdefault('grants_opened', [])
+    go_at = st.setdefault('grants_opened_at', {})
+    changed = False
+    for uk in uks or []:
+        if uk in gset:
+            if uk not in go:
+                go.append(uk)
+                changed = True
+            if go_at.get(uk) != _today_str():
+                # 只记第一次拆开的日期；重复同步不改
+                go_at.setdefault(uk, _today_str())
+                changed = True
+    if changed:
+        data[vid] = st
+        save_visitors(share_dir, data)
+    return changed
 
 
 def visitor_label(vid):
@@ -475,6 +622,7 @@ def blindbox_state(vid=None):
     if grants:
         by_uk = by_all_uk
         gopened = set(st.get('grants_opened') or [])
+        gopened_at = st.get('grants_opened_at') or {}
         for g in grants:
             e = by_uk.get(g.get('uk'))
             if e is None:
@@ -485,8 +633,18 @@ def blindbox_state(vid=None):
             history.append({'date': g.get('at') or today, 'title': e.get('title') or '',
                             'singer': e.get('singer_name') or '', 'uk': k,
                             'festival': '加更'})
-            if k not in gopened and k not in today_keys:
-                today_keys.append(k)   # 还没拆的进今天的堆叠（追加在日常之后，顺序稳定）
+            # 进今日堆叠的：还没拆的 + 今天拆开的。
+            # 今天拆开的必须留在原位置——前端按「已拆张数」判断进度，
+            # 它一消失，后送的新加赠就会顶到它的位置：旧歌从今日揭晓里
+            # 被顶掉、新歌还会被误判成已经拆开。明天起它自然退出堆叠，
+            # 只留在歌柜/日历里（永久解锁不变）。
+            # 老数据没有 grants_opened_at：用赠送日期兜底（今天送的
+            # 若已拆，必然是今天拆的）。
+            opened_today = (gopened_at.get(k) == today
+                            or (k in gopened and k not in gopened_at
+                                and (g.get('at') or '') == today))
+            if (k not in gopened or opened_today) and k not in today_keys:
+                today_keys.append(k)
     # 历史掉落/加赠里的歌若已不在当前视图（缩池/改分配），凭记录补回——已解锁的永久可听
     if vid and st:
         have = {_uk(e) for e in entries}
@@ -833,13 +991,16 @@ class Handler(BaseHTTPRequestHandler):
     # 管理页密码：guest 盲盒公共资源放行，其余都要 kg_adm 会话/Basic
     def _is_public(self, path):
         if path in ('/guest', '/sw.js', '/manifest.webmanifest',
-                    '/api/admin-login', '/api/admin-logout', '/favicon.ico'):
+                    '/api/admin-login', '/api/admin-logout', '/api/admin-setup',
+                    '/favicon.ico'):
             return True
         return path.startswith('/g/') or path.startswith('/api/g-') or path.startswith('/static/')
 
     def _admin_ok(self):
+        """管理页鉴权：独立管理密码（不再借用朋友盲盒账号——朋友知道自己
+        的密码，借用等于朋友也能进管理页）。Basic 兼容：用户名 admin。"""
         sh = load_shares()
-        if not sh.get('admin_auth'):
+        if not admin_required(sh):
             return True
         for part in (self.headers.get('Cookie') or '').split(';'):
             k, _, v = part.strip().partition('=')
@@ -849,18 +1010,63 @@ class Handler(BaseHTTPRequestHandler):
                 _adm_sessions.pop(v, None)
         import base64
         auth = self.headers.get('Authorization') or ''
-        if auth.startswith('Basic '):
+        if auth.startswith('Basic ') and sh.get('admin_pass_hash'):
             try:
                 user, _, pwd = base64.b64decode(auth[6:]).decode('utf-8').partition(':')
-                gmode = (sh.get('auth') or {}).get('mode') or 'none'
-                for acc in (sh.get('accounts') or []):
-                    if acc.get('disabled') or acc.get('user') != user:
-                        continue
-                    if gmode == 'user' or acc.get('pass') == pwd:
-                        return True
+                if user == 'admin' and _verify_password(pwd, sh['admin_pass_hash']):
+                    return True
             except Exception:
                 pass
         return False
+
+    def _csrf_ok(self):
+        """跨站请求拦截：浏览器 POST 带的 Origin 必须和本站一致。
+
+        管理页开着时，其他网页理论上能跨站调本机接口（CSRF）；
+        Origin 不一致或 Sec-Fetch-Site=cross-site 直接拒绝。
+        curl 等无 Origin 的非浏览器请求不受影响。"""
+        if (self.headers.get('Sec-Fetch-Site') or '').lower() == 'cross-site':
+            return False
+        origin = self.headers.get('Origin') or ''
+        if not origin:
+            return True
+        from urllib.parse import urlparse
+        o_host = urlparse(origin).netloc.lower()
+        allowed = {(self.headers.get('Host') or '').lower()}
+        base = (load_shares().get('guest_base') or '')
+        if base:
+            allowed.add(urlparse(base).netloc.lower())
+        for h in (os.environ.get('KG_ALLOWED_HOSTS') or '').split(','):
+            if h.strip():
+                allowed.add(h.strip().lower())
+        # localhost 与 127.0.0.1 互认（同端口）
+        allowed |= {h.replace('localhost', '127.0.0.1') for h in list(allowed)}
+        allowed |= {h.replace('127.0.0.1', 'localhost') for h in list(allowed)}
+        return o_host in allowed
+
+    def _admin_host_ok(self):
+        """管理接口的 Host 白名单（防 DNS rebinding）。
+
+        rebinding 时 Origin 与 Host 都是攻击者域名、彼此一致，Origin
+        校验拦不住；所以管理 POST 的 Host 只允许 IP / localhost /
+        *.local / 已配置的对外域名（guest_base 或 KG_ALLOWED_HOSTS）。"""
+        from urllib.parse import urlparse
+        host = (self.headers.get('Host') or '').lower()
+        hostname = host.rsplit(':', 1)[0].strip('[]')
+        if hostname in ('localhost', '127.0.0.1', '::1') or hostname.endswith('.local'):
+            return True
+        try:
+            import ipaddress
+            ipaddress.ip_address(hostname)
+            return True
+        except Exception:
+            pass
+        base = (load_shares().get('guest_base') or '')
+        if base and urlparse(base).netloc.lower() == host:
+            return True
+        allowed = {h.strip().lower()
+                   for h in (os.environ.get('KG_ALLOWED_HOSTS') or '').split(',') if h.strip()}
+        return host in allowed or hostname in allowed
 
     # ---------- 工具 ----------
     def _vid(self):
@@ -1125,7 +1331,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._is_public(self.path) and not self._admin_ok():
             if self.path.startswith('/api/'):
                 return self._send(401, {'error': '管理页需要登录', 'login': True})
-            return self._send(200, _ADMIN_LOGIN_HTML.replace('__ERR__', '').encode(),
+            page = _ADMIN_SETUP_HTML if admin_setup_needed(load_shares()) else _ADMIN_LOGIN_HTML
+            if page is _ADMIN_SETUP_HTML and (docker_mode() or _STATE.get('lan')):
+                admin_setup_token()  # 确保令牌已打印到日志
+            return self._send(200, page.replace('__ERR__', '').encode(),
                               'text/html; charset=utf-8')
         if self.path in ('/', '/index.html'):
             fp = os.path.join(static_dir(), 'index.html')
@@ -1371,15 +1580,15 @@ class Handler(BaseHTTPRequestHandler):
                 'poolDirs': (_sh.get('pool_dirs') or []),
                 'allDirs': _all,
                 'nick': (_sh.get('nick') or ''),
-                'adminAuth': bool(_sh.get('admin_auth')),
+                'adminAuth': admin_required(_sh), 'adminPassSet': bool(_sh.get('admin_pass_hash')),
+                'docker': docker_mode(),
                 'guestUrl': gurl, 'guestBase': custom, 'unlocked': len(unlocked), 'total': len(entries),
                 'pool': sum(1 for e in entries if e.get('audio')),
                 'today': next((e.get('title') for e in entries if _uk(e) in today_keys), ''),
                 'ips': ips, 'guestPort': gport,
                 'authMode': (load_shares().get('auth') or {}).get('mode') or 'none',
-                'accounts': (load_shares().get('accounts') or []),
+                'accounts': public_accounts(load_shares().get('accounts') or []),
                 'festival': (festival or {}).get('name') or '',
-                'docker': docker_mode(),
                 'visitors': len(visitors(load_shares().get('dir') or '.')),
                 'dataDir': data_root()})
         if self.path == '/sw.js':
@@ -1447,31 +1656,64 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
-        if self.path == '/api/admin-login':
+        # 跨站拦截：管理端口的 POST 先过 Origin + Host 白名单（防 CSRF / DNS rebinding）
+        if not self._csrf_ok() or not self._admin_host_ok():
+            return self._send(403, {'error': '跨站请求已被拦截'})
+        ip = self.client_address[0] if self.client_address else ''
+        if self.path in ('/api/admin-login', '/api/admin-setup'):
             try:
                 raw = self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode('utf-8')
                 from urllib.parse import parse_qs
                 qs = parse_qs(raw)
-                user = (qs.get('user') or [''])[0].strip()
                 pwd = (qs.get('pass') or [''])[0]
+                token_in = (qs.get('token') or [''])[0].strip()
             except Exception:
                 return self._send(400, {'error': '请求格式错误'})
             sh = load_shares()
-            gmode = (sh.get('auth') or {}).get('mode') or 'none'
-            ok = False
-            for acc in (sh.get('accounts') or []):
-                if acc.get('disabled') or acc.get('user') != user:
-                    continue
-                if gmode == 'user' or acc.get('pass') == pwd:
-                    ok = True
-                    break
+            if login_rate_limited(ip):
+                return self._send(429, _ADMIN_LOGIN_HTML.replace(
+                    '__ERR__', '失败次数过多，请 5 分钟后再试').encode(),
+                    'text/html; charset=utf-8')
+            if self.path == '/api/admin-setup':
+                # 首次设置管理密码：凭服务日志里的一次性令牌；
+                # 桌面版仅本机监听时，本机访问免令牌（人就在电脑前）
+                if not admin_setup_needed(sh):
+                    return self._send(400, {'error': '管理密码已设置，无需重复设置'})
+                local_only = (not docker_mode() and not _STATE.get('lan')
+                              and ip in ('127.0.0.1', '::1'))
+                import hmac as _hmac
+                if not local_only and not _hmac.compare_digest(token_in, admin_setup_token()):
+                    login_failed(ip)
+                    return self._send(200, _ADMIN_SETUP_HTML.replace(
+                        '__ERR__', '设置令牌不对（在服务日志/容器日志里看）').encode(),
+                        'text/html; charset=utf-8')
+                if len(pwd) < 6:
+                    return self._send(200, _ADMIN_SETUP_HTML.replace(
+                        '__ERR__', '管理密码至少 6 位').encode(),
+                        'text/html; charset=utf-8')
+                sh['admin_pass_hash'] = _hash_password(pwd)
+                sh['admin_auth'] = True
+                save_shares(sh)
+                login_succeeded(ip)
+                token = _create_adm_session('admin')
+                self.send_response(303)
+                self.send_header('Location', '/')
+                self.send_header('Set-Cookie',
+                                 f'kg_adm={token}; Path=/; Max-Age=604800; SameSite=Lax; HttpOnly')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            ok = bool(sh.get('admin_pass_hash')) and _verify_password(pwd, sh['admin_pass_hash'])
             if not ok:
-                return self._send(200, _ADMIN_LOGIN_HTML.replace('__ERR__', '账号或密码不对').encode(),
+                login_failed(ip)
+                return self._send(200, _ADMIN_LOGIN_HTML.replace('__ERR__', '管理密码不对').encode(),
                                   'text/html; charset=utf-8')
-            token = _create_adm_session(user)
+            login_succeeded(ip)
+            token = _create_adm_session('admin')
             self.send_response(303)
             self.send_header('Location', '/')
-            self.send_header('Set-Cookie', f'kg_adm={token}; Path=/; Max-Age=604800; SameSite=Lax')
+            self.send_header('Set-Cookie',
+                             f'kg_adm={token}; Path=/; Max-Age=604800; SameSite=Lax; HttpOnly')
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
@@ -1482,7 +1724,7 @@ class Handler(BaseHTTPRequestHandler):
                     _adm_sessions.pop(v, None)
             self.send_response(303)
             self.send_header('Location', '/')
-            self.send_header('Set-Cookie', 'kg_adm=; Path=/; Max-Age=0')
+            self.send_header('Set-Cookie', 'kg_adm=; Path=/; Max-Age=0; SameSite=Lax; HttpOnly')
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
@@ -1618,6 +1860,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {'error': str(e)})
         if self.path == '/api/lan':
             p = self._body()
+            if p.get('on') and not load_shares().get('admin_pass_hash'):
+                return self._send(400, {'error': '开放局域网前先设置管理密码'
+                                        '（🎁 朋友盲盒 → 🔐 访问 → 管理页密码）',
+                                        'need_admin_pass': True})
             port, ips = rebind(bool(p.get('on')))
             msg = '已开放局域网访问' if p.get('on') else '已恢复仅本机访问'
             return self._send(200, {'ok': True, 'lan': bool(p.get('on')), 'port': port,
@@ -1730,7 +1976,7 @@ class Handler(BaseHTTPRequestHandler):
                     gl = st3.setdefault('grants', [])
                     if one_uk not in [g.get('uk') for g in gl]:
                         gl.append({'uk': one_uk, 'at': _today_str()})
-                        st3['grants'] = gl[-120:]
+                        st3['grants'] = gl   # 永久解锁记录不截断
                         data3[vid] = st3
                         save_visitors(sh_dir, data3)
                 if pools is not None:
@@ -1775,9 +2021,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {'ok': True, 'pool_dirs': dirs})
             if 'admin_auth' in p:
                 sh = load_shares()
-                sh['admin_auth'] = bool(p.get('admin_auth'))
+                want = bool(p.get('admin_auth'))
+                if want and not sh.get('admin_pass_hash'):
+                    return self._send(400, {'error': '先设置管理密码再开启（在下方填新密码保存）',
+                                            'need_admin_pass': True})
+                if not want and (docker_mode() or _STATE.get('lan')):
+                    return self._send(400, {'error': 'Docker/局域网模式下管理页必须有密码，不能关闭'})
+                sh['admin_auth'] = want
                 save_shares(sh)
                 return self._send(200, {'ok': True, 'admin_auth': sh['admin_auth']})
+            if 'admin_pass' in p:
+                # 设置/修改管理密码（已登录管理页才能改；改完旧会话全部失效）
+                new_pass = str(p.get('admin_pass') or '')
+                if len(new_pass) < 6:
+                    return self._send(400, {'error': '管理密码至少 6 位'})
+                sh = load_shares()
+                sh['admin_pass_hash'] = _hash_password(new_pass)
+                sh['admin_auth'] = True
+                save_shares(sh)
+                _adm_sessions.clear()
+                return self._send(200, {'ok': True, 'adminPassSet': True})
             if 'nick' in p:
                 # 盲盒页昵称覆盖（多作者混合时不再只显示第一个作者的名字）
                 sh = load_shares()
@@ -1815,25 +2078,30 @@ class Handler(BaseHTTPRequestHandler):
                     new_user = str(acc.get('user')).strip()
                     orig_user = str(acc.get('orig_user') or '').strip() or new_user
                     fields = {'user': new_user, 'note': str(acc.get('note') or '')}
-                    # 密码随填随存：留空 = 清除密码（这个账号变成免密账号）
-                    fields['pass'] = str(acc.get('pass') or '')
                     if 'disabled' in acc:
                         fields['disabled'] = bool(acc.get('disabled'))
                     existing = [a for a in accounts if a.get('user') == orig_user]
+                    if not existing:
+                        existing = [a for a in accounts if a.get('user') == new_user]
+                    # 密码哈希存储：填了新密码才换；留空 = 不改（新账号留空 = 免密）；
+                    # 明确 clear_pass 才清除。前端拿不到旧密码，所以不能再用留空表示清除。
+                    new_pass = str(acc.get('pass') or '')
+                    if acc.get('clear_pass'):
+                        fields['pass_hash'] = ''
+                    elif new_pass:
+                        fields['pass_hash'] = _hash_password(new_pass)
+                    elif not existing:
+                        fields['pass_hash'] = ''
                     if existing:
                         existing[0].update(fields)
+                        existing[0].pop('pass', None)
                     else:
-                        existing_new = [a for a in accounts if a.get('user') == new_user]
-                        if existing_new:
-                            existing_new[0].update(fields)
-                        else:
-                            fields.setdefault('pass', '')
-                            accounts.append(fields)
+                        accounts.append(fields)
                     accounts = [a for a in accounts if a.get('user')]  # 防空用户名
                 sh['accounts'] = accounts
                 save_shares(sh)
                 return self._send(200, {'ok': True, 'auth': (sh.get('auth') or {}).get('mode') or 'none',
-                                        'accounts': accounts})
+                                        'accounts': public_accounts(accounts)})
             entries, profile, unlocked, history, today_keys, today_date, festival = blindbox_state()
             ips = lan_ips() if _STATE.get('lan') else []
             port = _STATE['server'].server_address[1]
@@ -2086,15 +2354,27 @@ input:focus{border-color:#4c9aff;box-shadow:0 0 0 3px rgba(76,154,255,.2)}
 <div class="card">
  <div class="ic">🛡️</div>
  <h1>管理页登录</h1>
- <p>已开启管理页密码保护，输入朋友盲盒的账号即可</p>
+ <p>已开启管理页密码保护，输入管理密码</p>
  <form method="POST" action="/api/admin-login">
-  <input name="user" placeholder="账号" required>
-  <input name="pass" type="password" placeholder="密码（免密账号留空）">
+  <input name="pass" type="password" placeholder="管理密码" required autofocus>
   <button class="btn" type="submit">进 入</button>
  </form>
  <div class="err">__ERR__</div>
 </div>
 </body></html>'''
+_ADMIN_SETUP_HTML = _ADMIN_LOGIN_HTML.replace(
+    '<title>登录 · 管理页</title>', '<title>设置管理密码</title>').replace(
+    '<h1>管理页登录</h1>', '<h1>设置管理密码</h1>').replace(
+    '<p>已开启管理页密码保护，输入管理密码</p>',
+    '<p>首次使用先设一个管理密码。设置令牌在服务日志里（Docker 看容器日志）；'
+    '桌面版仅本机访问时令牌可留空。'
+    '也可以在 compose 里设环境变量 KG_ADMIN_PASSWORD 直接指定。</p>').replace(
+    '<form method="POST" action="/api/admin-login">',
+    '<form method="POST" action="/api/admin-setup">'
+    '<input name="token" placeholder="设置令牌（日志里那串）">').replace(
+    'placeholder="管理密码" required autofocus',
+    'placeholder="新管理密码（至少 6 位）" required').replace(
+    '>进 入</button>', '>设 置 并 进 入</button>')
 _G_SESS_TTL = 7 * 86400
 
 
@@ -2189,7 +2469,7 @@ class GuestHandler(Handler):
             if acc.get('user') != user:
                 continue
             # 仅账号模式：只校验用户名；账号+密码模式：两者都校验
-            if mode == 'user' or acc.get('pass') == pwd:
+            if mode == 'user' or not account_has_password(acc) or account_password_ok(acc, pwd):
                 self._auth_user = user
                 return True
         return False
@@ -2216,7 +2496,7 @@ class GuestHandler(Handler):
                 vid = 'v:' + uuid.uuid4().hex[:16]
                 # 首次到访种下身份，之后每天的开盒记录都算在这个人头上
                 self._extra_hdrs = [('Set-Cookie',
-                                     f'kg_vid={vid[2:]}; Path=/; Max-Age=31536000; SameSite=Lax')]
+                                     f'kg_vid={vid[2:]}; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly')]
         self._vid_cache = vid
         return vid
 
@@ -2377,6 +2657,8 @@ if (location.search.indexOf('err=1') > -1) document.getElementById('err').textCo
         return self._send(404, b'not found', 'text/plain; charset=utf-8')
 
     def do_POST(self):
+        if not self._csrf_ok():
+            return self._send(403, {'error': '跨站请求已被拦截'})
         if self.path == '/api/g-login':
             # 自定义登录页提交：校验账号 → 种会话 Cookie → 回盲盒页
             try:
@@ -2387,6 +2669,10 @@ if (location.search.indexOf('err=1') > -1) document.getElementById('err').textCo
                 pwd = (qs.get('pass') or [''])[0]
             except Exception:
                 return self._send(400, {'error': '请求格式错误'})
+            ip = self.client_address[0] if self.client_address else ''
+            if login_rate_limited(ip):
+                html = self._login_html.replace('__ERR__', '失败次数过多，请 5 分钟后再试')
+                return self._send(429, html.encode(), 'text/html; charset=utf-8')
             sh = load_shares()
             cfg = sh.get('auth') or {}
             mode = cfg.get('mode') or 'none'
@@ -2398,16 +2684,19 @@ if (location.search.indexOf('err=1') > -1) document.getElementById('err').textCo
                 if acc.get('user') != user:
                     continue
                 # 密码按账号各管各的：没设密码的账号只输账号就能进；设了密码必须对上
-                acc_pass = str(acc.get('pass') or '')
-                if mode == 'user' or not acc_pass or acc_pass == pwd:
+                if mode == 'user' or not account_has_password(acc) or account_password_ok(acc, pwd):
                     ok = True
                     break
+            if ok and mode != 'none':
+                login_succeeded(ip)
+            elif mode != 'none':
+                login_failed(ip)
             if ok and mode != 'none':
                 token = _create_g_session(user)
                 self.send_response(303)
                 self.send_header('Location', '/guest')
                 self.send_header('Set-Cookie',
-                                 f'kg_sess={token}; Path=/; Max-Age={_G_SESS_TTL}; SameSite=Lax')
+                                 f'kg_sess={token}; Path=/; Max-Age={_G_SESS_TTL}; SameSite=Lax; HttpOnly')
                 self.send_header('Content-Length', '0')
                 self.end_headers()
                 return
@@ -2431,18 +2720,7 @@ if (location.search.indexOf('err=1') > -1) document.getElementById('err').textCo
                     mark_opened(sh_dir, vid, p.get('n') or 1)
                     uks = p.get('uks') or []
                     if uks:
-                        st, data = visitor_state(sh_dir, vid)
-                        gset = {g.get('uk') for g in (st.get('grants') or [])}
-                        go = st.setdefault('grants_opened', [])
-                        changed = False
-                        for uk in uks:
-                            if uk in gset and uk not in go:
-                                go.append(uk)
-                                changed = True
-                        if changed:
-                            st['grants_opened'] = go[-120:]
-                            data[vid] = st
-                            save_visitors(sh_dir, data)
+                        mark_grants_opened(sh_dir, vid, uks)
             except Exception:
                 pass
             return self._send(200, {'ok': True})
@@ -2585,6 +2863,22 @@ def main():
     if '--host' in argv:
         host = argv[argv.index('--host') + 1]
         lan = host != '127.0.0.1'
+    if lan and host == '127.0.0.1':
+        host = '0.0.0.0'
+    # 管理密码：环境变量 KG_ADMIN_PASSWORD 可直接指定（Docker 推荐）；
+    # 没指定又处于 Docker/局域网模式时，生成一次性设置令牌打印到日志，
+    # 打开管理页凭令牌创建密码——管理页不再默认无密码暴露。
+    _STATE['lan'] = lan
+    env_admin_pass = os.environ.get('KG_ADMIN_PASSWORD') or ''
+    if env_admin_pass:
+        sh = load_shares()
+        if not (sh.get('admin_pass_hash')
+                and _verify_password(env_admin_pass, sh['admin_pass_hash'])):
+            sh['admin_pass_hash'] = _hash_password(env_admin_pass)
+        sh['admin_auth'] = True
+        save_shares(sh)
+    elif admin_setup_needed(load_shares()):
+        admin_setup_token()
     if port == 0:
         existing = find_running_instance()
         if existing:

@@ -7,6 +7,35 @@
 > 提交 → 打 tag `vX.Y.Z` 推送 → GitHub Actions 自动构建 exe 并推送 Docker 镜像
 > （`ghcr.io/suntreef/wesing-backup:X.Y.Z` 与 `:latest`，**只有打 tag 才会更新镜像**）。
 
+## [未发布]
+
+安全与维护轮（未发版，合并后下个版本生效）。
+
+### 修复
+- **加赠顶掉已开加更歌**：拆开加赠 A 后再送一张 B，A 会从今日堆叠消失、
+  B 顶到 A 的位置（今日揭晓里旧歌被顶掉、新歌被误判已拆）。现在今天拆开的
+  加赠歌当天留在今日堆叠原位置，新加赠追加在后面；加赠记录也不再截断到
+  最近 120 条（截断等于把最早开出的歌重新锁回去）。
+
+### 安全
+- **管理页独立密码**：不再借用朋友盲盒账号登录管理页（朋友知道自己的密码，
+  等于朋友也能进管理页）。Docker 部署 / 开放局域网时管理页必须有密码：
+  用环境变量 `KG_ADMIN_PASSWORD` 指定，或首次打开时凭容器日志里的一次性
+  设置令牌创建；桌面版仅本机访问不强制，开放局域网前必须先设管理密码。
+- **密码哈希存储**：朋友账号与管理密码改 pbkdf2 哈希，老明文数据读到即迁移；
+  管理页接口不再回传密码。登录失败限速（同 IP 5 分钟 10 次），
+  会话 Cookie 加 HttpOnly。
+- **跨站拦截**：管理/盲盒 POST 校验 Origin，管理接口再加 Host 白名单，
+  防 CSRF 与 DNS rebinding（反代域名可用 `KG_ALLOWED_HOSTS` 放行）。
+
+### 维护
+- GitHub Actions 全部升到 Node 24 版（checkout/setup-python/upload-artifact v7、
+  docker 系 v4/v6/v7、action-gh-release v3），加 Dependabot 周更提醒；
+  CI 增加 Python 3.13/3.14 与 Docker 镜像构建冒烟测试。
+- 依赖锁定 `requests>=2.32,<2.35`，CI/发版/Docker 统一走 requirements.txt；
+  Release 新增 ZIP 版资产（与 README 的推荐一致）。
+- Docker 容器改非 root 运行（entrypoint 修数据卷属主后降权）并加健康检查。
+
 ## [1.12.29] - 2026-11-20
 
 动效时长令牌化 + 卡座登录页无障碍补齐。

@@ -9,13 +9,49 @@ on:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            python: '3.12'
+          - os: ubuntu-latest
+            python: '3.13'
+          - os: ubuntu-latest
+            python: '3.14'
+          - os: windows-latest
+            python: '3.12'
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
-      - run: pip install requests
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
       - run: python -m unittest discover -s tests -v
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          load: true
+          tags: wesing-backup:ci
+      - name: Smoke test container
+        run: |
+          docker run -d --name wesing-ci -e KG_ADMIN_PASSWORD=ci-test-pass \
+            -p 18765:8765 -p 18766:8766 wesing-backup:ci
+          for i in $(seq 1 30); do
+            curl -fs http://127.0.0.1:18766/manifest.webmanifest >/dev/null && break
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:18766/manifest.webmanifest >/dev/null
+          # 管理页默认要密码：无凭据 401，带 KG_ADMIN_PASSWORD 的 Basic 凭据可进
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/api/status)" = "401"
+          curl -fs -u admin:ci-test-pass http://127.0.0.1:18765/api/status >/dev/null
+          # 容器内进程不是 root
+          test "$(docker exec wesing-ci sh -c 'ps -o user= -p 1' | tr -d ' ')" != "root"
+          docker logs wesing-ci
