@@ -1,7 +1,7 @@
 /* 海报墙播放模式（盲盒页 + 管理页共用）
    版式灵感来自 myMusic 的海报墙：队列铺成大小不一的封面墙、四向无限拖动，
    正在播放的歌是中央毛玻璃大卡（带歌词）。代码为本项目原创实现。 */
-.pw-overlay{position:fixed;inset:0;z-index:200;background:#070b16;overflow:hidden;
+.pw-overlay{position:fixed;inset:0;z-index:200;background:#070b16;overflow:hidden;touch-action:none;
  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
  color:#eef2f8;-webkit-tap-highlight-color:transparent;overscroll-behavior:none}
 .pw-wall{position:absolute;left:0;top:0;width:100%;height:100%;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;will-change:transform}
@@ -19,7 +19,7 @@
  background:radial-gradient(120% 90% at 50% 42%,transparent 40%,rgba(4,7,14,.55) 100%)}
 /* 左上胶囊：返回 + 队列信息 */
 .pw-top{position:absolute;top:calc(14px + env(safe-area-inset-top));left:14px;z-index:10;
- display:flex;align-items:center;gap:12px;background:rgba(16,24,44,.72);-webkit-
+ display:flex;align-items:center;gap:12px;background:rgba(16,24,44,.9);
  border:1px solid rgba(255,255,255,.1);border-radius:999px;padding:10px 20px 10px 12px;
  box-shadow:0 12px 34px rgba(0,0,0,.45);max-width:calc(100vw - 28px)}
 .pw-back{border:none;background:transparent;color:#fff;font-size:22px;line-height:1;cursor:pointer;
@@ -30,8 +30,8 @@
  overflow:hidden;text-overflow:ellipsis}
 /* 中央大卡 */
 .pw-card{position:absolute;left:0;top:0;z-index:9;will-change:transform;will-change:transform;
- width:min(540px,90vw);border-radius:30px;padding:20px 24px 18px;
- background:linear-gradient(165deg,rgba(96,116,152,.5),rgba(38,48,74,.55) 55%,rgba(24,32,54,.62));-webkit-
+ width:min(480px,86vw);border-radius:30px;padding:20px 24px 18px;
+ background:linear-gradient(165deg,rgba(52,66,98,.96),rgba(28,38,62,.97) 55%,rgba(18,26,46,.98));
  border:1px solid rgba(160,200,255,.45);
  box-shadow:0 30px 80px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.22)}
 .pw-badge{display:inline-flex;align-items:center;gap:7px;background:#79bdf5;color:#0d2440;
@@ -76,7 +76,7 @@
 /* 右下按钮组 */
 .pw-fabs{position:absolute;right:16px;bottom:calc(18px + env(safe-area-inset-bottom));z-index:12;
  display:flex;align-items:flex-end;gap:12px}
-.pw-fab{border:none;cursor:pointer;color:#eaf2fd;background:rgba(16,24,44,.78);-webkit-
+.pw-fab{border:none;cursor:pointer;color:#eaf2fd;background:rgba(16,24,44,.78);
  display:flex;align-items:center;justify-content:center;box-shadow:0 14px 36px rgba(0,0,0,.5);
  transition:transform .15s}
 .pw-fab:active{transform:scale(.92)}
@@ -84,7 +84,7 @@
 .pw-fab.list{width:72px;height:72px;border-radius:20px;background:#79bdf5;color:#0d2440;font-size:27px}
 /* 队列抽屉 */
 .pw-queue{position:absolute;right:0;top:0;bottom:0;z-index:11;width:min(360px,88vw);
- background:rgba(12,18,34,.92);-webkit-
+ background:rgba(12,18,34,.92);
  border-left:1px solid rgba(255,255,255,.1);transform:translateX(105%);transition:transform .32s cubic-bezier(.2,.9,.3,1);
  display:flex;flex-direction:column}
 .pw-queue.show{transform:none}
@@ -120,4 +120,7 @@
 /* 拖动中关闭毛玻璃模糊，避免整屏重绘卡顿；松手恢复 */
 .pw-overlay.pw-dragging .pw-card,.pw-overlay.pw-dragging .pw-top,
 .pw-overlay.pw-dragging .pw-fab{-webkit-backdrop-filter:none}
-.pw-overlay.pw-dragging .pw-card{background:linear-gradient(165deg,rgba(72,90,124,.88),rgba(30,40,64,.92))}
+
+
+.pw-queue{touch-action:pan-y}
+.pw-card,.pw-top,.pw-fabs,.pw-shade{touch-action:none}

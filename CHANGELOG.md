@@ -7,6 +7,14 @@
 > 提交 → 打 tag `vX.Y.Z` 推送 → GitHub Actions 自动构建 exe 并推送 Docker 镜像
 > （`ghcr.io/suntreef/wesing-backup:X.Y.Z` 与 `:latest`，**只有打 tag 才会更新镜像**）。
 
+## [1.14.2] - 2026-12-15
+
+### 修复
+- **海报墙大卡透明/漂移/回弹**：大卡与顶栏背景改实色；整屏
+  touch-action:none（之前只在墙面，在大卡上拖会被浏览器接管
+  手势导致漂移回弹）；定位弹簧接续当前惯性速度不抖；
+  pointercancel 不再甩惯性。
+
 ## [1.14.1] - 2026-12-15
 
 ### 修复

@@ -151,8 +151,9 @@
 
     var spring = null;  // {x,y,vx,vy} 临界阻尼弹簧目标
     function flyTo(x, y) {
+      spring = { x: x, y: y,
+                 vx: spring ? spring.vx : vel.x, vy: spring ? spring.vy : vel.y };
       vel.x = vel.y = 0;
-      spring = { x: x, y: y, vx: spring ? spring.vx : 0, vy: spring ? spring.vy : 0 };
     }
     /* 离屏幕中心最近的一格该歌曲，返回世界坐标 */
     function nearestTileWorld(idx) {
@@ -302,7 +303,12 @@
       }
     }
     root.addEventListener('pointerup', endDrag);
-    root.addEventListener('pointercancel', endDrag);
+    root.addEventListener('pointercancel', function (e) {
+      if (drag && e.pointerId === drag.id) {
+        drag = null; vel.x = vel.y = 0;
+        root.classList.remove('pw-dragging');
+      }
+    });
     root.addEventListener('wheel', function (e) {
       if (e.target.closest('.pw-queue')) return;
       e.preventDefault(); spring = null; follow = false; vel.x = vel.y = 0;
