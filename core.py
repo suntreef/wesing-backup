@@ -57,7 +57,7 @@ PLAY_URL = 'https://node.kg.qq.com/play?s={shareid}'
 PAGE_SIZE = 15  # 服务端上限，更大的 num 会被拒绝
 
 APP_NAME = '全民K歌备份工具'
-APP_VERSION = '1.13.0'
+APP_VERSION = '1.13.1'
 DETAIL_API = 'https://node.kg.qq.com/fcgi-bin/kg_ugc_getdetail'
 
 
@@ -2295,7 +2295,7 @@ GUEST_TEMPLATE = r"""<!DOCTYPE html>
 <meta name="apple-mobile-web-app-title" content="盲盒歌单">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/posterwall.css">
+<style>/*__PW_CSS__*/</style>
 <meta property="og:title" content="__FEST_TITLE____NICK__ 的盲盒歌单">
 <meta property="og:description" content="每天解锁一首歌的盲盒歌单 🎁 · 共 __TOTAL__ 首作品 · 点开开盒听歌">
 <meta property="og:image" content="__OGIMAGE__">
@@ -2418,11 +2418,11 @@ body.light .gift-stack .st-label{color:#b8860b;text-shadow:none}
 .count{color:#8f9aac;font-size:12.5px;margin-top:14px}
 .count b{color:#ffd76a;font-variant-numeric:tabular-nums}
 /* 解锁柜 */
-.sec{margin:26px 0 14px;display:flex;align-items:baseline;gap:10px}
-.sec h2{font-size:16px}
-.sec span{color:#8f9aac;font-size:12px}
+.sec{margin:26px 0 14px;display:flex;align-items:center;gap:10px}
+.sec h2{font-size:16px;white-space:nowrap;flex:none}
+.sec span{color:#8f9aac;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .wall-btn{margin-left:auto;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.07);
- color:#ffd76a;font-family:inherit;font-size:12.5px;font-weight:700;border-radius:999px;
+ color:#ffd76a;font-family:inherit;font-size:12.5px;font-weight:700;border-radius:999px;white-space:nowrap;flex:none;
  padding:7px 15px;cursor:pointer;-webkit-appearance:none;appearance:none;transition:var(--dur-fast)}
 .wall-btn:hover{border-color:#ffd76a}
 .wall-btn:active{transform:scale(.94)}
@@ -2815,7 +2815,7 @@ function toggleTheme(){
 </div>
 <audio id="au" preload="none"></audio>
 <script>const SONGS = __DATA__;const HISTORY = __HISTORY__;const FEST = __FEST__;</script>
-<script src="/static/posterwall.js"></script>
+<script>/*__PW_JS__*/</script>
 <script>
 const $ = s => document.querySelector(s);
 const au = document.getElementById('au');
@@ -3727,6 +3727,32 @@ def get_festival(date_str):
     return None
 
 
+_PW_ASSETS = None
+
+
+def _posterwall_assets():
+    """海报墙 CSS/JS 原文，内嵌进盲盒页（不走 /static，免受反代与 SW 缓存影响）。"""
+    global _PW_ASSETS
+    if _PW_ASSETS is not None:
+        return _PW_ASSETS
+    bases = [os.path.dirname(os.path.abspath(__file__)),
+             getattr(sys, '_MEIPASS', ''), os.getcwd()]
+    css = js = ''
+    for base in bases:
+        if not base:
+            continue
+        try:
+            with open(os.path.join(base, 'static', 'posterwall.css'), encoding='utf-8') as f:
+                css = f.read()
+            with open(os.path.join(base, 'static', 'posterwall.js'), encoding='utf-8') as f:
+                js = f.read()
+            break
+        except OSError:
+            continue
+    _PW_ASSETS = (css, js.replace('</script', '<\\/script'))
+    return _PW_ASSETS
+
+
 def render_guest_page(entries, profile, unlocked_keys, history, today_keys, today_date, festival=None):
     """生成朋友盲盒页（kg_app 动态调用）。unlocked_keys 为已解锁歌曲键集合。"""
     def esc(s):
@@ -3784,7 +3810,10 @@ def render_guest_page(entries, profile, unlocked_keys, history, today_keys, toda
     fest_json = json.dumps(festival, ensure_ascii=False) if festival else 'null'
     fest_class = ('fest-' + festival['theme']) if festival else ''
     fest_emoji = festival['gift'] if festival else '🎁'
+    pw_css, pw_js = _posterwall_assets()
     doc = (GUEST_TEMPLATE
+           .replace('/*__PW_CSS__*/', pw_css)
+           .replace('/*__PW_JS__*/', pw_js)
            .replace('__DATA__', json.dumps(data, ensure_ascii=False).replace('</', '<\\/'))
            .replace('__HISTORY__', json.dumps(hist, ensure_ascii=False).replace('</', '<\\/'))
            .replace('__NICK__', nick)
