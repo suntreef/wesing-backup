@@ -1,6 +1,7 @@
 /* 海报墙播放模式（盲盒页 + 管理页共用，原创实现）
    队列铺成大小不一的封面墙，可按住上下左右无限拖动（无边框壁画）；
-   点一格选中并在中央大卡放大，再点播放从这首开始；切歌时镜头跟到新歌。
+   点一格选中、大卡就地放大在那一格并跟着墙移动，再点播放从这首开始。
+   性能：整面墙是单个图层平移，格子只在跨块时换歌，拖动每帧只动两个 transform。
    宿主通过 adapter 提供：songs / getState() / play(i) / toggle() / seek(frac) / next() / prev()
    songs[i]: {title, singer, song, cover, seq, author, time}
    getState(): {index, playing, currentTime, duration, lyric, nextLyric} */
@@ -26,7 +27,7 @@
   }
   function mod(n, m) { return ((n % m) + m) % m; }
 
-  var cur = null;  // 当前打开的海报墙实例
+  var cur = null;
 
   function open(adapter) {
     if (cur) cur.close();
@@ -72,91 +73,106 @@
 
     var st0 = adapter.getState() || {};
     var selected = (st0.index >= 0 && st0.index < songs.length) ? st0.index : 0;
-    var cam = { x: 0, y: 0 };          // 镜头在墙面世界坐标中的位置
-    var unit = 120, tiles = [], raf = 0, timer = 0;
-    var anim = null;                    // 镜头动画 {x0,y0,x1,y1,t0,dur}
+    var playingIdx = st0.index;
+    var cam = { x: 0, y: 0 };
+    var unit = 120, bw = 720, bh = 480, tiles = [];
+    var baseBx = null, baseBy = null;   // 当前格子池对应的世界块坐标
+    var raf = 0, timer = 0, anim = null;
     var lastIndex = st0.index, scrubbing = false;
-    var anchor = null;   // 大卡锚定的世界坐标（跟着墙移动，不固定在屏幕中间）
-    var follow = true;   // 切歌镜头跟随；手动拖过墙就暂停，点 ◎ 恢复
+    var anchor = null;                  // 大卡锚定的世界坐标，固定不动（除非重新选歌/定位）
+    var follow = true;                  // 切歌跟随；手动拖过墙暂停，点 ◎ 恢复
+    var drag = null, vel = { x: 0, y: 0 };
 
-    /* 某块某格放哪首歌：随块坐标错开，整面墙不整齐重复 */
     function songAt(bx, by, pi) {
       return mod(by * PATTERN.length + bx * 5 + pi, songs.length);
     }
 
     function buildTiles() {
       unit = Math.max(86, Math.min(168, Math.round(Math.min(innerWidth, innerHeight) / 5.2)));
-      var bw = COLS * unit, bh = ROWS * unit;
+      bw = COLS * unit; bh = ROWS * unit;
       var nx = Math.ceil(innerWidth / bw) + 1, ny = Math.ceil(innerHeight / bh) + 1;
-      wall.innerHTML = ''; tiles = [];
+      wall.innerHTML = ''; tiles = []; baseBx = baseBy = null;
       for (var j = 0; j < ny; j++) for (var i = 0; i < nx; i++)
         for (var pi = 0; pi < PATTERN.length; pi++) {
+          var p = PATTERN[pi];
           var d = document.createElement('div');
           d.className = 'pw-tile';
           d.innerHTML = '<img alt="" draggable="false" decoding="async">';
+          /* 平面坐标一次定死，拖动时只平移整个 wall 图层 */
+          d.style.transform = 'translate3d(' + (i * bw + p[0] * unit) + 'px,' +
+            (j * bh + p[1] * unit) + 'px,0)';
+          d.style.width = (p[2] * unit - GAP) + 'px';
+          d.style.height = (p[3] * unit - GAP) + 'px';
           wall.appendChild(d);
-          tiles.push({ el: d, img: d.firstChild, i: i, j: j, pi: pi, song: -1 });
+          tiles.push({ el: d, img: d.firstChild, i: i, j: j, pi: pi, song: -1,
+            pcx: i * bw + (p[0] + p[2] / 2) * unit,
+            pcy: j * bh + (p[1] + p[3] / 2) * unit });
         }
     }
 
-    function render() {
-      var bw = COLS * unit, bh = ROWS * unit;
-      var bx0 = Math.floor(cam.x / bw), by0 = Math.floor(cam.y / bh);
-      var playing = (adapter.getState() || {}).index;
+    function refreshTileStates() {
       for (var k = 0; k < tiles.length; k++) {
-        var t = tiles[k], bx = bx0 + t.i, by = by0 + t.j, p = PATTERN[t.pi];
-        var x = bx * bw + p[0] * unit - cam.x, y = by * bh + p[1] * unit - cam.y;
-        t.el.style.transform = 'translate(' + x + 'px,' + y + 'px)';
-        t.el.style.width = (p[2] * unit - GAP) + 'px';
-        t.el.style.height = (p[3] * unit - GAP) + 'px';
-        t.cx = x + p[2] * unit / 2; t.cy = y + p[3] * unit / 2;
-        var si = songAt(bx, by, t.pi);
-        if (si !== t.song) {
-          t.song = si;
-          var cover = songs[si].cover || '';
-          if (cover) { t.img.src = cover; t.img.style.display = ''; }
-          else { t.img.removeAttribute('src'); t.img.style.display = 'none'; }
-          t.el.classList.toggle('pw-noimg-wrap', !cover);
-          if (!cover && !t.el.querySelector('.pw-noimg')) {
-            var n = document.createElement('div'); n.className = 'pw-noimg'; n.textContent = '♪';
-            t.el.appendChild(n);
-          }
-        }
-        t.el.classList.toggle('sel', si === selected);
-        t.el.classList.toggle('playing', si === playing);
+        var t = tiles[k];
+        t.el.classList.toggle('sel', t.song === selected);
+        t.el.classList.toggle('playing', t.song === playingIdx);
       }
+    }
+
+    /* 跨块时才给格子换歌（拖动中绝大多数帧不走这里） */
+    function assignSongs(bx0, by0) {
+      baseBx = bx0; baseBy = by0;
+      for (var k = 0; k < tiles.length; k++) {
+        var t = tiles[k];
+        var si = songAt(bx0 + t.i, by0 + t.j, t.pi);
+        if (si === t.song) continue;
+        t.song = si;
+        var cover = songs[si].cover || '';
+        if (cover) { t.img.src = cover; t.img.style.display = ''; }
+        else { t.img.removeAttribute('src'); t.img.style.display = 'none'; }
+        if (!cover && !t.el.querySelector('.pw-noimg')) {
+          var n = document.createElement('div');
+          n.className = 'pw-noimg'; n.textContent = '♪';
+          t.el.appendChild(n);
+        }
+      }
+      refreshTileStates();
+    }
+
+    /* 每帧只动 wall + card 两个 transform */
+    function render() {
+      var bx0 = Math.floor(cam.x / bw), by0 = Math.floor(cam.y / bh);
+      if (bx0 !== baseBx || by0 !== baseBy) assignSongs(bx0, by0);
+      wall.style.transform = 'translate3d(' + (-(cam.x - bx0 * bw)) + 'px,' +
+        (-(cam.y - by0 * bh)) + 'px,0)';
       if (anchor) els.card.style.transform =
-        'translate(' + (anchor.x - cam.x) + 'px,' + (anchor.y - cam.y) + 'px) translate(-50%,-50%)';
+        'translate3d(' + (anchor.x - cam.x) + 'px,' + (anchor.y - cam.y) +
+        'px,0) translate(-50%,-50%)';
     }
 
     function flyTo(x, y, dur) {
-      anim = { x0: cam.x, y0: cam.y, x1: x, y1: y, t0: performance.now(), dur: dur || 650 };
+      vel.x = vel.y = 0;
+      anim = { x0: cam.x, y0: cam.y, x1: x, y1: y,
+               t0: performance.now(), dur: dur || 650 };
     }
-    /* 离某个屏幕点最近的一格该歌曲（世界坐标） */
-    function nearestTile(idx, sx, sy) {
+    /* 离屏幕中心最近的一格该歌曲，返回世界坐标 */
+    function nearestTileWorld(idx) {
       render();
+      var offX = cam.x - baseBx * bw, offY = cam.y - baseBy * bh;
       var best = null, bd = 1e18;
-      tiles.forEach(function (t) {
-        if (t.song !== idx) return;
-        var d = Math.pow(t.cx - sx, 2) + Math.pow(t.cy - sy, 2);
-        if (d < bd) { bd = d; best = t; }
-      });
-      return best ? {x: cam.x + best.cx, y: cam.y + best.cy} : null;
+      for (var k = 0; k < tiles.length; k++) {
+        var t = tiles[k];
+        if (t.song !== idx) continue;
+        var sx = t.pcx - offX, sy = t.pcy - offY;
+        var d = Math.pow(sx - innerWidth / 2, 2) + Math.pow(sy - innerHeight / 2, 2);
+        if (d < bd) { bd = d; best = { x: cam.x + sx, y: cam.y + sy }; }
+      }
+      return best;
     }
-    /* 把大卡锚到离中心最近的一格该歌曲处，镜头飞过去 */
     function locate(idx, dur) {
-      var a = nearestTile(idx, innerWidth / 2, innerHeight / 2);
+      var a = nearestTileWorld(idx);
       if (!a) return;
       anchor = a;
       flyTo(a.x - innerWidth / 2, a.y - innerHeight / 2, dur);
-      render();
-    }
-    /* 不动镜头，只把大卡换锚到离当前大卡最近的一格该歌曲（手动拖走后切歌用） */
-    function reanchor(idx) {
-      var sx = anchor ? anchor.x - cam.x : innerWidth / 2;
-      var sy = anchor ? anchor.y - cam.y : innerHeight / 2;
-      var a = nearestTile(idx, sx, sy);
-      if (a) anchor = a;
       render();
     }
 
@@ -196,12 +212,13 @@
         if (!scrubbing) { els.range.value = 0; els.range.style.setProperty('--p', '0%'); }
         els.t0.textContent = '00:00'; els.t1.textContent = '00:00';
       }
-      /* 队列高亮 */
+    }
+    function paintQueue() {
       var rows = els.qlist.children;
-      for (var i = 0; i < rows.length; i++) rows[i].classList.toggle('on', i === st.index);
+      for (var i = 0; i < rows.length; i++)
+        rows[i].classList.toggle('on', i === playingIdx);
     }
 
-    /* 队列列表 */
     els.qlist.innerHTML = songs.map(function (s, i) {
       return '<div class="pw-qrow" data-i="' + i + '">' +
         (s.cover ? '<img src="' + esc(s.cover) + '" alt="" loading="lazy">' : '<img alt="">') +
@@ -216,11 +233,10 @@
       adapter.play(selected);
       els.queue.classList.remove('show');
       locate(selected);
-      paintCard();
+      refreshTileStates(); paintCard();
     });
 
-    /* 拖动（指针事件，鼠标/触摸统一）+ 惯性 */
-    var drag = null, vel = { x: 0, y: 0 };
+    /* 拖动：整屏可拖（含大卡上），按钮/进度条/队列除外 */
     root.addEventListener('pointerdown', function (e) {
       if (e.target.closest('button, input, .pw-queue')) {
         if (els.queue.classList.contains('show') && !e.target.closest('.pw-queue, .pw-fab.list'))
@@ -228,33 +244,39 @@
         return;
       }
       if (els.queue.classList.contains('show')) els.queue.classList.remove('show');
-      drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, t: performance.now(), moved: 0, id: e.pointerId };
+      drag = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y,
+               t: performance.now(), moved: 0, id: e.pointerId };
       vel.x = vel.y = 0; anim = null;
       try { root.setPointerCapture(e.pointerId); } catch (err) {}
-      wall.classList.add('dragging');
+      root.classList.add('pw-dragging');
     });
     root.addEventListener('pointermove', function (e) {
       if (!drag || e.pointerId !== drag.id) return;
       var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       drag.moved = Math.max(drag.moved, Math.hypot(dx, dy));
       var nx = drag.cx - dx, ny = drag.cy - dy, now = performance.now();
-      var dt = Math.max(1, now - drag.t);
-      vel.x = (nx - cam.x) / dt * 16; vel.y = (ny - cam.y) / dt * 16;
+      var dt = Math.max(8, now - drag.t);
+      /* 速度指数平滑 + 限速，避免事件批量到达时算出离谱惯性把墙甩飞/回弹 */
+      var ivx = (nx - cam.x) / dt * 16, ivy = (ny - cam.y) / dt * 16;
+      vel.x = Math.max(-14, Math.min(14, vel.x * .5 + ivx * .5));
+      vel.y = Math.max(-14, Math.min(14, vel.y * .5 + ivy * .5));
       cam.x = nx; cam.y = ny; drag.t = now;
-      if (drag.moved > 7) follow = false;  // 手动拖走后切歌不再把镜头拽回来
+      if (drag.moved > 7) follow = false;
       render();
     });
     function endDrag(e) {
       if (!drag || e.pointerId !== drag.id) return;
-      wall.classList.remove('dragging');
+      root.classList.remove('pw-dragging');
       var wasClick = drag.moved < 7;
-      if (performance.now() - drag.t > 80) vel.x = vel.y = 0;  // 停稳再松手不甩飞
+      if (performance.now() - drag.t > 80) vel.x = vel.y = 0;
       drag = null;
       if (wasClick) {
+        vel.x = vel.y = 0;
         var el = document.elementFromPoint ? document.elementFromPoint(e.clientX, e.clientY) : null;
         var tile = el && el.closest ? el.closest('.pw-tile') : null;
         if (tile) {
-          var t = tiles.find(function (x) { return x.el === tile; });
+          var t = null;
+          for (var k = 0; k < tiles.length; k++) if (tiles[k].el === tile) { t = tiles[k]; break; }
           if (t && t.song >= 0) {
             if (t.song === selected) {
               var st = adapter.getState() || {};
@@ -262,19 +284,21 @@
               else { follow = true; adapter.play(selected); }
             } else {
               selected = t.song;
-              anchor = {x: cam.x + t.cx, y: cam.y + t.cy};  // 大卡就地放大在这一格
+              /* 大卡就地锚在这一格的世界坐标，之后固定随墙移动 */
+              anchor = { x: cam.x + (t.pcx - (cam.x - baseBx * bw)),
+                         y: cam.y + (t.pcy - (cam.y - baseBy * bh)) };
+              refreshTileStates();
             }
             paintCard(); render();
           }
         }
-        vel.x = vel.y = 0;
       }
     }
     root.addEventListener('pointerup', endDrag);
     root.addEventListener('pointercancel', endDrag);
     root.addEventListener('wheel', function (e) {
       if (e.target.closest('.pw-queue')) return;
-      e.preventDefault(); anim = null; follow = false;
+      e.preventDefault(); anim = null; follow = false; vel.x = vel.y = 0;
       cam.x += e.deltaX; cam.y += e.deltaY; render();
     }, { passive: false });
 
@@ -300,9 +324,13 @@
     root.querySelector('.pw-back').addEventListener('click', close);
     root.querySelector('.pw-fab.loc').addEventListener('click', function () {
       var st = adapter.getState() || {};
-      follow = true;
-      if (st.index >= 0) { selected = st.index; locate(selected); paintCard(); }
-      else if (anchor) flyTo(anchor.x - innerWidth / 2, anchor.y - innerHeight / 2);
+      follow = true; anim = null; vel.x = vel.y = 0;
+      if (st.index >= 0) {
+        selected = st.index; playingIdx = st.index;
+        locate(selected); refreshTileStates(); paintCard(); paintQueue();
+      } else if (anchor) {
+        flyTo(anchor.x - innerWidth / 2, anchor.y - innerHeight / 2);
+      }
     });
     root.querySelector('.pw-qclose').addEventListener('click', function () {
       els.queue.classList.remove('show');
@@ -321,7 +349,6 @@
     function onResize() { buildTiles(); render(); }
     addEventListener('resize', onResize);
 
-    /* 主循环：镜头动画 + 惯性；状态轮询：歌词/进度/切歌跟随 */
     function loop() {
       raf = requestAnimationFrame(loop);
       if (anim) {
@@ -331,9 +358,9 @@
         cam.y = anim.y0 + (anim.y1 - anim.y0) * e;
         if (p >= 1) anim = null;
         render();
-      } else if (!drag && (Math.abs(vel.x) > .15 || Math.abs(vel.y) > .15)) {
+      } else if (!drag && (Math.abs(vel.x) > .2 || Math.abs(vel.y) > .2)) {
         cam.x += vel.x; cam.y += vel.y;
-        vel.x *= .94; vel.y *= .94;
+        vel.x *= .90; vel.y *= .90;
         render();
       }
     }
@@ -341,9 +368,12 @@
       var st = adapter.getState() || {};
       if (st.index !== lastIndex) {
         lastIndex = st.index;
+        playingIdx = st.index;
         if (st.index >= 0) {
           selected = st.index;
-          if (follow) locate(selected, 800); else reanchor(selected);
+          /* 跟随开：镜头飞到新歌；关：大卡锚点纹丝不动，只换内容，绝不漂移错位 */
+          if (follow) locate(selected, 800);
+          refreshTileStates(); paintQueue();
         }
       }
       paintCard();
@@ -361,9 +391,8 @@
     cur = inst;
 
     buildTiles();
-    /* 初始镜头：让选中歌曲的一格落在中心附近 */
     cam.x = -innerWidth / 2; cam.y = -innerHeight / 2;
-    render(); paintCard();
+    render(); paintCard(); paintQueue();
     locate(selected, 1);
     loop();
     return inst;
